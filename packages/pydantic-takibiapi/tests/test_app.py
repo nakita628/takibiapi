@@ -126,7 +126,7 @@ def postTodosRouteHandler(c: Context[postTodosRoute]):
 
 
 def getBrokenRouteHandler(c: Context[getBrokenRoute]):
-    return c.json({"id": 0, "title": "x"})  # type: ignore[arg-type]  # breaks ge=1
+    return c.json({"id": 0, "title": "x"})  # breaks ge=1
 
 
 def make_app() -> TakibiAPI:
@@ -360,7 +360,7 @@ def postItemRouteHandler(c: Context[postItemRoute]):
     if body.name == "taken":
         return c.json(Problem(title="Conflict", status=409), 409, {"content-type": "application/problem+json"})
     if body.name == "bad-problem":
-        return c.json({"title": 1}, 409, {"content-type": "application/problem+json"})  # pyright: ignore[reportArgumentType]
+        return c.json({"title": 1}, 409, {"content-type": "application/problem+json"})
     if body.name == "undeclared":
         return c.json({"anything": True}, 299)  # pyright: ignore[reportArgumentType]  # no schema: not checked
     return c.json(Item(name=f"{body.name}:{cookies.theme}"))
@@ -398,6 +398,68 @@ def test_responses_by_status_and_media_type() -> None:
     )  # checked against Problem
     res = run(app, "/items", method="POST", json={"name": "undeclared"}, headers=COOKIE)
     assert (res.status, res.json()) == (299, {"anything": True})  # an undeclared status is written as it is
+
+
+class Listing(Model):
+    items: list[Todo]
+
+
+class getPlainRoute(
+    createRoute(
+        {
+            "method": "get",
+            "path": "/plain/{case}",
+            "responses": {
+                200: {"description": "The todos", "content": {"application/json": {"schema": list[Todo]}}},
+                201: {"description": "Nested", "content": {"application/json": {"schema": Listing}}},
+                409: {"description": "Conflict", "content": {"application/problem+json": {"schema": Problem}}},
+                "default": {"description": "Error", "content": {"application/json": {"schema": NotFound}}},
+            },
+        }
+    )
+):
+    pass
+
+
+def getPlainRouteHandler(c: Context[getPlainRoute]):
+    todo = {"id": 1, "title": "Walk", "due": dt.date(2026, 1, 2)}
+    match c.req.param("case"):
+        case "list":
+            return c.json([todo, todo], 200)
+        case "nested":
+            return c.json({"items": [todo]}, 201)
+        case "misspelled":
+            return c.json([{**todo, "titel": "Walk"}], 200)
+        case "problem":  # without the content type: still checked against 409's schema
+            return c.json({"title": "Conflict", "status": 409}, 409)
+        case "problem-instance":
+            return c.json(Problem(title="Conflict", status=409), 409)
+        case "bad-problem":
+            return c.json({"title": "Conflict"}, 409)
+        case "default":
+            return c.json({"message": "down"}, 503)
+        case "default-instance":
+            return c.json(NotFound(message="down"), 503)
+        case _:
+            return c.json({"mesage": "down"}, 503)
+
+
+def test_dicts_are_checked_like_instances() -> None:
+    app = TakibiAPI().openapi(getPlainRoute, getPlainRouteHandler)
+    todo = {"id": 1, "title": "Walk", "completed": False, "due": "2026-01-02"}
+    answers = {
+        "list": (200, [todo, todo]),
+        "nested": (201, {"items": [todo]}),
+        "problem": (409, {"title": "Conflict", "status": 409}),
+        "problem-instance": (409, {"title": "Conflict", "status": 409}),
+        "default": (503, {"message": "down"}),
+        "default-instance": (503, {"message": "down"}),
+    }
+    for case, expected in answers.items():
+        res = run(app, f"/plain/{case}")
+        assert (res.status, res.json()) == expected, case
+    for case in ("misspelled", "bad-problem", "bad-default"):
+        assert run(app, f"/plain/{case}").json()["title"] == "Internal Server Error", case
 
 
 def test_input_and_output_schemas() -> None:

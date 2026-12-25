@@ -6,6 +6,7 @@ provide their own.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any, Literal, Protocol
 
 from .problems import ValidationProblem
@@ -32,6 +33,10 @@ class Encoder(Protocol):
     """Checks a response body and writes it as JSON; raises :class:`takibiapi.ValidationError`."""
 
     def encode_json(self, value: Any) -> bytes: ...
+
+
+# A route's responses, for ``c.json``: {status or "default": {media type: its encoder, or None without a schema}}.
+ResponseEncoders = Mapping[int | str, Mapping[str, Encoder | None]]
 
 
 class DocBuilder(Protocol):
@@ -106,4 +111,4 @@ class TypeSchemas:
         return _TypeDocBuilder(openapi31=openapi31)
 
 
-__all__ = ["Checker", "DocBuilder", "Encoder", "Schemas", "TypeSchemas"]
+__all__ = ["Checker", "DocBuilder", "Encoder", "ResponseEncoders", "Schemas", "TypeSchemas"]

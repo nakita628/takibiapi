@@ -26,9 +26,9 @@ from takibiapi import (
     StatusCode,
     TypedResponse,
     ValidationError,
-    createRoute,
     problem,
 )
+from takibiapi.route import createCheckedRoute as createRoute
 
 __all__ = [
     "Context",
