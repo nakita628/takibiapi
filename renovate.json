@@ -66,7 +66,7 @@
       "automerge": true
     },
     {
-      "description": "Changes to the published metadata are reviewed by hand (and need a version bump + CHANGELOG entry to ship).",
+      "description": "Changes to the published metadata are reviewed by hand (and need a changeset to ship).",
       "matchManagers": ["pep621"],
       "matchDepTypes": ["project.dependencies", "build-system.requires"],
       "automerge": false

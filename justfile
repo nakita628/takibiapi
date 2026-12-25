@@ -30,7 +30,7 @@ fmt:
     uv run ruff format .
     cargo fmt --all
 
-# Lint and check formatting without changing files: ruff, clippy, rustfmt, actionlint, zizmor
+# Lint and check formatting without changing files: ruff, clippy, rustfmt, actionlint, zizmor, changesets
 lint:
     uv run ruff check .
     uv run ruff format --check .
@@ -38,6 +38,7 @@ lint:
     cargo fmt --all --check
     uv run actionlint
     uv run zizmor --offline .github
+    uv run python scripts/version_packages.py --check
 
 # Type-check with pyright
 typecheck:

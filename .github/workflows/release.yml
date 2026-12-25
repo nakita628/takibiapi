@@ -1,11 +1,31 @@
-# Releases every package of the workspace whose version (packages/<name>/pyproject.toml) is not on
-# PyPI yet, once CI has passed on main. `plan` reads
-# the versions, asks PyPI, and checks that each package's CHANGELOG.md (the format of
-# changesets; it is the release note, there is no GitHub release)
-# has the entry; then the commit is tagged `<directory>-v<version>` per package, the distributions
-# are built, and published with trusted publishing (OIDC, no token). Every step skips what is
-# already done, so a run that failed part-way is finished by re-running its failed jobs. A manual
-# run builds the chosen package(s) from the current ref and publishes them to TestPyPI only.
+# Releases the packages to PyPI, with nobody approving or merging anything: a changeset
+# (.changeset/*.md, see .changeset/README.md) that reaches main is the decision to release. Once CI
+# has passed on main, these jobs run in turn:
+#
+#   version        while changesets are pending, opens or updates the release pull request: it bumps
+#                  the versions, writes each CHANGELOG.md and deletes the changesets
+#                  (scripts/version_packages.py).
+#   ci             runs CI on it. If that fails the pull request stays open, and the next push to main
+#                  updates it.
+#   merge          merges it.
+#   plan           finds the packages whose version (packages/<name>/pyproject.toml) is not on PyPI
+#                  yet, and checks that each CHANGELOG.md has the entry: it is the release note, there
+#                  is no GitHub release.
+#   tag            tags the commit `<directory>-v<version>` per package.
+#   build          builds the distributions.
+#   publish-pypi   publishes them with trusted publishing (OIDC, no token).
+#
+# Every step skips what is already done, so a run that failed part-way is finished by re-running its
+# failed jobs. A manual run builds the chosen package(s) from the current ref and publishes them to
+# TestPyPI only.
+#
+# GitHub starts no workflow for what a workflow's own token does: the pull request gets no CI run
+# (only one that waits for approval, which nothing here needs), and its merge none on main. So `ci`
+# calls CI itself, and the jobs after it release the merge in this same run. The repository has to
+# allow GitHub Actions to create pull requests (Settings > Actions > General > Workflow permissions).
+#
+# To merge the release pull request by hand instead, delete the `merge` job, and `merge` from `needs`
+# and `if` of `plan`: a merge by hand is a push to main like any other, and the run after it publishes.
 #
 # The packages are the list in `plan` (`<directory>:<rust>`), with the version in pyproject.toml: a
 # package with a Rust extension gets platform wheels from maturin for every interpreter listed below,
@@ -14,8 +34,9 @@
 # the others back until the failed jobs are re-run, or the problem is fixed and pushed.
 #
 # `workflow_run` is the trigger zizmor warns about because it hands a token to code from a pull
-# request when misused; `plan` checks out the commit CI ran on (`head_sha`), only for a `push` to
-# main, and only the tag and publish jobs can write, through the API.
+# request when misused; here every job runs only after a `push` to main and checks out code that is
+# on main, or the release pull request made from it, and only the version, merge, tag and publish
+# jobs can write.
 name: Release
 
 on:
@@ -38,18 +59,131 @@ on:
 
 permissions: {}
 
+# `queue: max` keeps every run that waits: by default a new one cancels the one already waiting.
 concurrency:
   group: release
+  queue: max
 
 env:
   INTERPRETERS: python3.12 python3.13 python3.14
 
 jobs:
+  version:
+    name: Open the release pull request
+    if: >-
+      github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # push the release branch
+      pull-requests: write # open, update or close the pull request
+    outputs:
+      pr: ${{ steps.pull.outputs.pr }}
+      sha: ${{ steps.pull.outputs.sha }}
+    steps:
+      # The tip of main, even when CI ran on an older commit: `ci` tests what comes out of this job.
+      # With the tags, which the script compares the packages with.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Apply the changesets
+        run: python3 scripts/version_packages.py > "$RUNNER_TEMP/release.md"
+      - name: Open or update the pull request
+        id: pull
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: changeset-release/main
+        run: |
+          set -euo pipefail
+          PR=$(gh pr list --head "$BRANCH" --base main --state open --json number,isCrossRepository \
+            --jq 'map(select(.isCrossRepository | not))[0].number // empty')
+          if git diff --quiet; then
+            echo "no changeset is pending"
+            if [ -n "$PR" ]; then
+              gh pr close "$PR" --comment "No changeset is pending any more."
+            fi
+            exit 0
+          fi
+
+          # The script printed a title, then the notes.
+          TITLE=$(head -n 1 "$RUNNER_TEMP/release.md")
+          RUN="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          {
+            echo "CI runs on this pull request in [this run]($RUN), which merges it and publishes the packages to PyPI when CI passes. If CI fails, the next push to \`main\` updates this pull request and tries again."
+            tail -n +2 "$RUNNER_TEMP/release.md"
+          } > "$RUNNER_TEMP/body.md"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit --quiet --all --message "$TITLE"
+          gh auth setup-git
+          git push --force origin "HEAD:refs/heads/$BRANCH"
+
+          if [ -n "$PR" ]; then
+            gh pr edit "$PR" --title "$TITLE" --body-file "$RUNNER_TEMP/body.md"
+          elif URL=$(gh pr create --base main --head "$BRANCH" --title "$TITLE" --body-file "$RUNNER_TEMP/body.md"); then
+            PR=${URL##*/}
+          else
+            echo "::error::Could not open the release pull request. Allow GitHub Actions to create pull requests (Settings > Actions > General > Workflow permissions), then re-run the failed jobs"
+            exit 1
+          fi
+          {
+            echo "pr=$PR"
+            echo "sha=$(git rev-parse HEAD)"
+          } >> "$GITHUB_OUTPUT"
+
+  ci:
+    name: CI
+    needs: version
+    if: needs.version.outputs.pr != ''
+    # Not the `$/` form zizmor asks for: actionlint does not accept it yet.
+    uses: ./.github/workflows/ci.yml # zizmor: ignore[self-repository]
+    with:
+      ref: ${{ needs.version.outputs.sha }}
+    permissions:
+      contents: read
+
+  # Moves main forward to the very commit CI passed on, which GitHub shows as a merge of the pull
+  # request: so what is published is what was tested, even when someone pushes to main meanwhile. The
+  # update is refused then, and the run for that push starts over from the new main.
+  merge:
+    name: Merge the release pull request
+    needs: [version, ci]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      merged: ${{ steps.merge.outputs.merged }}
+    steps:
+      - name: Move main forward to it
+        id: merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ needs.version.outputs.pr }}
+          SHA: ${{ needs.version.outputs.sha }}
+        run: |
+          set -euo pipefail
+          if ERROR=$(gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/main" -f sha="$SHA" 2>&1 >/dev/null); then
+            echo "merged=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$ERROR" == *"not a fast forward"* ]]; then
+            echo "::notice::main has moved on since #$PR was made: the run for that push updates it and tries again"
+          else
+            echo "::error::Could not merge #$PR: $ERROR"
+            exit 1
+          fi
+
+  # `ci` and `merge` are skipped in most runs, and a job left to the default condition is skipped with
+  # them, so this one and those after it spell theirs out. It also runs when `version` failed: a
+  # changeset that does not apply holds back only its own release.
   plan:
     name: Plan the release
+    needs: [version, merge]
     if: >-
-      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push') ||
-      github.event_name == 'workflow_dispatch'
+      !cancelled() && (github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' &&
+      (needs.version.outputs.pr == '' || needs.merge.outputs.merged == 'true')))
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -61,7 +195,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          ref: ${{ needs.version.outputs.sha || github.event.workflow_run.head_sha || github.sha }}
           persist-credentials: false
       - name: Read the versions, ask the registries, check the changelogs
         id: plan
@@ -139,7 +273,9 @@ jobs:
   tag:
     name: Tag ${{ matrix.package }}
     needs: plan
-    if: github.event_name == 'workflow_run' && needs.plan.outputs.packages != '[]'
+    if: >-
+      !cancelled() && needs.plan.result == 'success' && github.event_name == 'workflow_run' &&
+      needs.plan.outputs.packages != '[]'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -190,7 +326,7 @@ jobs:
   build:
     name: Build ${{ matrix.package }} (${{ matrix.name }})
     needs: plan
-    if: needs.plan.outputs.builds != '[]'
+    if: "!cancelled() && needs.plan.result == 'success' && needs.plan.outputs.builds != '[]'"
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -242,7 +378,9 @@ jobs:
   publish-testpypi:
     name: Publish ${{ matrix.package }} to TestPyPI
     needs: [plan, build]
-    if: github.event_name == 'workflow_dispatch' && needs.plan.outputs.pypi != '[]'
+    if: >-
+      !cancelled() && needs.build.result == 'success' && github.event_name == 'workflow_dispatch' &&
+      needs.plan.outputs.pypi != '[]'
     runs-on: ubuntu-latest
     environment:
       name: testpypi
@@ -267,7 +405,9 @@ jobs:
   publish-pypi:
     name: Publish ${{ matrix.package }} to PyPI
     needs: [plan, tag, build]
-    if: github.event_name == 'workflow_run' && needs.plan.outputs.pypi != '[]'
+    if: >-
+      !cancelled() && needs.tag.result == 'success' && needs.build.result == 'success' &&
+      github.event_name == 'workflow_run' && needs.plan.outputs.pypi != '[]'
     runs-on: ubuntu-latest
     environment:
       name: pypi

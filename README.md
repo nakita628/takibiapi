@@ -60,7 +60,7 @@ uv sync            # install every package, building the Rust extension
 uv run just check  # lint, type-check and test, as CI does
 ```
 
-To release a package, bump its version and add a `## <version>` entry to its `CHANGELOG.md`, then push to `main`.
+To release a change, add a [changeset](.changeset/README.md) to its pull request. Once that is merged, GitHub Actions opens a pull request with the new versions and changelogs, merges it when CI passes, and publishes the packages to PyPI.
 
 ## Sponsor
 

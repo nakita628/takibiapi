@@ -1,0 +1,6 @@
+# actionlint (1.7.12) does not know `queue: max`, which makes release.yml keep every run that waits.
+# The message is excused for that file only.
+paths:
+  .github/workflows/release.yml:
+    ignore:
+      - 'unexpected key "queue" for "concurrency" section'
