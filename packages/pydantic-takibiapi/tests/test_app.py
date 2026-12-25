@@ -8,6 +8,7 @@ from typing import Annotated, Any, Literal, NoReturn
 
 import pytest
 from pydantic import BaseModel, ConfigDict, Field, computed_field
+from pydantic.alias_generators import to_camel
 
 import takibiapi
 from pydantic_takibiapi import (
@@ -603,6 +604,63 @@ def test_input_and_output_schemas() -> None:
             "schema": {"type": "string", "enum": ["light", "dark"], "default": "light"},
         },
     ]
+
+
+class Message(Model):
+    from_: str = Field(alias="from")
+
+
+class Thread(Model):
+    model_config = ConfigDict(alias_generator=to_camel)
+
+    last_message: Message
+    reply_count: int
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def is_new(self) -> bool:
+        return self.reply_count == 0
+
+
+class postThreadRoute(
+    createRoute(
+        {
+            "method": "post",
+            "path": "/threads",
+            "request": {"body": {"content": {"application/json": {"schema": Message}}, "required": True}},
+            "responses": {201: {"description": "Created", "content": {"application/json": {"schema": Thread}}}},
+        }
+    )
+):
+    pass
+
+
+def test_responses_have_the_names_in_the_document() -> None:
+    def thread(message: Message) -> Thread:
+        return Thread.model_validate({"lastMessage": message, "replyCount": 0})
+
+    def handler(c: Context[postThreadRoute]):
+        message = c.req.valid("json")
+        if message.from_ == "dict":
+            return c.json({"lastMessage": {"from": message.from_}, "replyCount": 0}, 201)
+        return c.json(thread(message), 201)
+
+    message = Message.model_validate({"from": "takibi"})
+    app = TakibiAPI().openapi(postThreadRoute, handler).notFound(lambda c: c.json(thread(message), 404))
+    wire = {"lastMessage": {"from": "takibi"}, "replyCount": 0, "isNew": True}
+    for path, body, expected in (
+        ("/threads", {"from": "takibi"}, (201, wire)),
+        ("/threads", {"from": "dict"}, (201, {**wire, "lastMessage": {"from": "dict"}})),
+        ("/threads", message, (201, wire)),  # an instance is sent as the document has it too
+        ("/nope", {}, (404, wire)),  # no declared response
+    ):
+        res = run(app, path, method="POST", json=body)
+        assert (res.status, res.json()) == expected
+    schemas = app.getOpenAPIDocument({"openapi": "3.1.0", "info": {"title": "t", "version": "1"}})["components"][
+        "schemas"
+    ]
+    assert set(schemas["Thread"]["properties"]) == set(wire)
+    assert set(schemas["Message"]["properties"]) == {"from"}
 
 
 if __name__ == "__main__":

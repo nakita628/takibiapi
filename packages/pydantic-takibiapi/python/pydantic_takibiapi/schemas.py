@@ -114,7 +114,7 @@ class _Encoder:
             checked = self._adapter.validate_python(value)
         except pydantic.ValidationError as exc:
             raise ValidationError(_issues(exc)) from None
-        return self._adapter.dump_json(checked)
+        return self._adapter.dump_json(checked, by_alias=True)  # the names in the document
 
 
 class _DocBuilder:
