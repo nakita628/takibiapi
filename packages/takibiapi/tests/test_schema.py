@@ -332,7 +332,7 @@ class TestTypeChecking:
         for data in (
             body(MAX_DEPTH),
             body(100_000),
-            b'{"text":"a","unknown":' + b"[" * 100_000,
+            b'{"text":"a","unknown":' + b"[" * 100_000 + b"]" * 100_000 + b"}",
             body(MAX_DEPTH, '{"text":"a","unknown":NaN}'),  # read by Python's json
         ):
             with pytest.raises(ValueError, match="nested more than 200 levels"):
