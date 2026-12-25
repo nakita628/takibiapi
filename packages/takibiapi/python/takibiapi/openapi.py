@@ -36,14 +36,25 @@ def check_config(config: Mapping[str, Any]) -> bool:
     return version.startswith("3.1.")
 
 
-def build_document(routes: Iterable[type[AnyRoute]], config: Mapping[str, Any], schemas: Schemas) -> dict[str, Any]:
+def build_document(
+    routes: Iterable[tuple[type[AnyRoute], Mapping[Any, Any] | None]], config: Mapping[str, Any], schemas: Schemas
+) -> dict[str, Any]:
+    """The document of ``routes``, each with the responses its app's ``defaultHook`` gives to an
+    invalid request (``None`` without a hook: the built-in 422)."""
     builder = schemas.builder(check_config(config))
     document: dict[str, Any] = dict(config)
     paths: dict[str, dict[str, Any]] = {}
-    for route in routes:
+    builtin = {
+        422: {
+            "description": "A request part does not match the operation's schema",
+            "content": {"application/problem+json": {"schema": schemas.validation_problem}},
+        }
+    }
+    for route, invalid in routes:
         if route.config.get("hide"):
             continue
-        paths.setdefault(route.path, {})[route.method] = _operation(route, builder, schemas.validation_problem)
+        operation = _operation(route, builder, builtin if invalid is None else invalid)
+        paths.setdefault(route.path, {})[route.method] = operation
     document["paths"] = paths
     if builder.components:
         existing = dict(document.get("components") or {})
@@ -52,7 +63,7 @@ def build_document(routes: Iterable[type[AnyRoute]], config: Mapping[str, Any], 
     return document
 
 
-def _operation(route: type[AnyRoute], builder: DocBuilder, validation_problem: Any) -> dict[str, Any]:
+def _operation(route: type[AnyRoute], builder: DocBuilder, invalid: Mapping[Any, Any]) -> dict[str, Any]:
     config = route.config
     operation: dict[str, Any] = {k: config[k] for k in _OPERATION_KEYS if k in config}
     request = config.get("request") or {}
@@ -70,20 +81,17 @@ def _operation(route: type[AnyRoute], builder: DocBuilder, validation_problem: A
                 request_body[key] = body[key]
         operation["requestBody"] = request_body
     responses: dict[str, Any] = {}
-    declared = {str(status) for status in config.get("responses", {})}
-    if (parameters or body) and "422" not in declared:
-        # What takibi answers when a request part does not match its type.
-        responses["422"] = {
-            "description": "A request part does not match the operation's schema",
-            "content": _content({"application/problem+json": {"schema": validation_problem}}, builder, "output"),
-        }
-    for status, response in config.get("responses", {}).items():
+    declared = {str(status): response for status, response in config.get("responses", {}).items()}
+    if parameters or body:
+        # What answers a request part that does not match its type, unless the route declares the status.
+        declared = {str(status): r for status, r in invalid.items() if str(status) not in declared} | declared
+    for status, response in declared.items():
         item: dict[str, Any] = {"description": response.get("description", "")}
         if response.get("headers"):
             item["headers"] = response["headers"]
         if response.get("content"):
             item["content"] = _content(response["content"], builder, "output")
-        responses[str(status)] = item
+        responses[status] = item
     operation["responses"] = responses
     return operation
 

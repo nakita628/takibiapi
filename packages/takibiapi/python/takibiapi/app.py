@@ -12,11 +12,11 @@ import inspect
 import logging
 import typing
 from collections.abc import Awaitable, Callable, Mapping
-from typing import Any, Self, TypeVar, get_args, get_origin
+from typing import Any, Literal, NamedTuple, Self, TypeVar, get_args, get_origin
 
 from .context import Context, MalformedJSONError, RawHeaders, Request, Response, TypedResponse, problem
 from .openapi import OpenAPIConfig, build_document, check_config
-from .route import AnyRoute, route_class
+from .route import AnyRoute, ResponseConfig, StatusCode, route_class
 from .router import new_router
 from .schema import ValidationError, dumps
 from .schemas import Checker, Encoder, ResponseEncoders, Schemas, TypeSchemas
@@ -33,9 +33,27 @@ FallbackMiddleware = Callable[[Context[Any], FallbackNext], Awaitable[Response |
 FallbackHandler = Callable[[Context[Any]], Response | Awaitable[Response | None] | None]
 Fallback = FallbackHandler | FallbackMiddleware
 
+
+# A checked request part, as ``c.req.valid(target)`` names it.
+ValidTarget = Literal["param", "query", "header", "cookie", "json"]
+
+
+class ValidationResult(NamedTuple):
+    """What ``defaultHook`` is given: the request part that does not match its schema, and why."""
+
+    target: ValidTarget
+    issues: list[dict[str, Any]]  # [{"path", "code", "message"}]
+
+
+# ``defaultHook``: the response to an invalid request part, or ``None`` for the built-in 422.
+Hook = Callable[[ValidationResult, Context[Any]], Response | Awaitable[Response | None] | None]
+
 # The registered route; its handler takes ``c: Context[that route]``.
 _TR = TypeVar("_TR", bound=AnyRoute)
+_K = TypeVar("_K", bound=StatusCode | Literal["default"])
 
+# The parts given as parameters, by their key in a route's ``request``.
+_PARAMETERS: dict[str, ValidTarget] = {"params": "param", "query": "query", "headers": "header", "cookies": "cookie"}
 # Where each checked part lives, as an OpenAPI parameter location ("in") for error reports.
 _LOCATIONS = {"param": "path", "query": "query", "header": "header", "cookie": "cookie", "json": "body"}
 VALIDATION_PROBLEM_TYPE = "/problems/validation-error"
@@ -43,19 +61,39 @@ VALIDATION_PROBLEM_TYPE = "/problems/validation-error"
 log = logging.getLogger("takibiapi")
 
 
+class _Hook(NamedTuple):
+    """An app's ``defaultHook`` and the responses it declares."""
+
+    fn: Hook
+    responses: Mapping[Any, Any]  # for the document
+    encoders: ResponseEncoders | None  # for c.json, as in _Entry
+
+
 class _Entry:
-    __slots__ = ("checks", "handler", "is_async", "responses")
+    __slots__ = ("checks", "handler", "hook", "is_async", "responses")
 
     def __init__(
         self,
         handler: Callable[..., Any],
-        checks: list[tuple[str, Checker, bool]] | None = None,
+        checks: list[tuple[ValidTarget, Checker, bool]] | None = None,
         responses: ResponseEncoders | None = None,
+        hook: _Hook | None = None,
     ) -> None:
         self.handler = handler
         self.is_async = inspect.iscoroutinefunction(handler)
         self.checks = checks or []  # (target, checker, required) for c.req.valid
         self.responses = responses  # for c.json, or None when responses are not checked
+        self.hook = hook  # answers a request part that does not match
+
+    def with_hook(self, hook: _Hook | None) -> _Entry:
+        """The entry in an app with ``hook``. A mounted app's own hook stays, and so do the responses
+        the route declares: the hook's are for the other statuses."""
+        if hook is None or self.hook is not None or not self.checks:
+            return self
+        responses = self.responses
+        if hook.encoders is not None:
+            responses = {**hook.encoders, **(responses or {})}
+        return _Entry(self.handler, self.checks, responses, hook)
 
 
 class _Fallback:
@@ -80,10 +118,25 @@ class TakibiAPI:
     # How the types in routes become checks and OpenAPI schemas (see takibiapi.schemas).
     schemas: Schemas = TypeSchemas()
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        defaultHook: Hook | None = None,  # noqa: N803
+        defaultHookResponses: Mapping[_K, ResponseConfig[Any]] | None = None,  # noqa: N803
+    ) -> None:
+        """``defaultHook(result, c)`` answers a request part that does not match its schema, as in
+        ``@hono/zod-openapi``; where it returns ``None``, the built-in 422 does.
+        ``defaultHookResponses`` are the responses it gives, written as a route's: the document has
+        them in place of the built-in 422, for each status the route does not declare itself."""
+        if defaultHook is None and defaultHookResponses is not None:
+            raise TypeError("defaultHookResponses are the responses of defaultHook: pass the hook too")
         self._router = new_router()
         self._registrations: list[tuple[str, str, _Entry]] = []
-        self._routes: list[type[AnyRoute]] = []
+        self._hook: _Hook | None = None
+        if defaultHook is not None:
+            responses = defaultHookResponses or {}
+            self._hook = _Hook(defaultHook, responses, self._encoders(responses))
+        self._routes: list[tuple[type[AnyRoute], _Hook | None]] = []
         self._middleware: list[tuple[str, Middleware]] = []
         self._on_error_fallbacks: list[_Fallback] = []
         self._not_found_fallbacks: list[_Fallback] = []
@@ -104,8 +157,8 @@ class TakibiAPI:
         """
         _check_handler(route, handler)
         request = route.config.get("request") or {}
-        checks: list[tuple[str, Checker, bool]] = []
-        for key, target in (("params", "param"), ("query", "query"), ("headers", "header"), ("cookies", "cookie")):
+        checks: list[tuple[ValidTarget, Checker, bool]] = []
+        for key, target in _PARAMETERS.items():
             if request.get(key) is not None:
                 checks.append((target, self.schemas.checker(request[key], target), True))
         body = request.get("body") or {}
@@ -115,8 +168,8 @@ class TakibiAPI:
                     ("json", self.schemas.checker(media["schema"], "json"), bool(body.get("required", False)))
                 )
         encoders = self._encoders(route.config.get("responses") or {})
-        self._add(route.method, route.path, _Entry(handler, checks, encoders))
-        self._routes.append(route)
+        self._add(route.method, route.path, _Entry(handler, checks, encoders).with_hook(self._hook))
+        self._routes.append((route, self._hook))
         self._documents.clear()
         return self
 
@@ -128,13 +181,13 @@ class TakibiAPI:
             )
         prefix = prefix.rstrip("/")
         for method, path, entry in app._registrations:
-            self._add(method, prefix + path, entry)
+            self._add(method, prefix + path, entry.with_hook(self._hook))
         for pattern, middleware in app._middleware:
             self._middleware.append((prefix + pattern, middleware))
         self._on_error_fallbacks.extend(f.mounted(prefix) for f in app._on_error_fallbacks)
         self._not_found_fallbacks.extend(f.mounted(prefix) for f in app._not_found_fallbacks)
-        for route in app._routes:
-            self._routes.append(route_class({**route.config, "path": prefix + route.path}))
+        for route, hook in app._routes:
+            self._routes.append((route_class({**route.config, "path": prefix + route.path}), hook or self._hook))
         self._documents.clear()
         return self
 
@@ -178,7 +231,8 @@ class TakibiAPI:
     # -- OpenAPI documents ---------------------------------------------------------------------- #
     def getOpenAPIDocument(self, config: OpenAPIConfig) -> dict[str, Any]:  # noqa: N802
         """The OpenAPI document for the ``openapi`` version given in ``config`` (3.0.x or 3.1.x)."""
-        return build_document(self._routes, config, self.schemas)
+        routes = [(route, None if hook is None else hook.responses) for route, hook in self._routes]
+        return build_document(routes, config, self.schemas)
 
     def doc(self, path: str, config: OpenAPIConfig) -> Self:
         """Serve the OpenAPI document at ``GET path`` (generated once, after the routes are known)."""
@@ -188,7 +242,7 @@ class TakibiAPI:
         def serve(c: Context[Any]) -> Response:
             body = self._documents.get(key)
             if body is None:
-                body = self._documents[key] = dumps(build_document(self._routes, config, self.schemas))
+                body = self._documents[key] = dumps(self.getOpenAPIDocument(config))
             return Response(body, 200, {"content-type": "application/json"})
 
         self._add("GET", path, _Entry(serve))
@@ -398,9 +452,22 @@ async def _check_request(entry: _Entry, c: Context[Any]) -> Response | None:
                 except ValueError:  # RFC 9110 15.5.1 (ValidationError is not a ValueError)
                     return problem(400, "Bad Request", "The request body is not valid JSON.", req.path)
         except ValidationError as exc:  # well-formed but of the wrong type: RFC 9110 15.5.21
-            return _validation_problem(target, exc.issues, req.path)
+            return await _answer_invalid(entry.hook, ValidationResult(target, exc.issues), c)
         req._valid[target] = data
     return None
+
+
+async def _answer_invalid(hook: _Hook | None, result: ValidationResult, c: Context[Any]) -> Response:
+    """The hook's response, or the built-in 422 without a hook or when it returns ``None``."""
+    if hook is not None:
+        out = hook.fn(result, c)
+        if inspect.isawaitable(out):
+            out = await out
+        if out is not None:
+            if not isinstance(out, Response):
+                raise TypeError(f"defaultHook returned {type(out).__name__}, not a Response (use c.json(...))")
+            return out
+    return _validation_problem(result.target, result.issues, c.req.path)
 
 
 def _validation_problem(target: str, issues: list[dict[str, Any]], instance: str) -> Response:
@@ -457,4 +524,14 @@ def _arity(fn: Callable[..., Any]) -> int:
         return 1
 
 
-__all__ = ["Fallback", "FallbackHandler", "FallbackMiddleware", "FallbackNext", "Middleware", "Next", "TakibiAPI"]
+__all__ = [
+    "Fallback",
+    "FallbackHandler",
+    "FallbackMiddleware",
+    "FallbackNext",
+    "Hook",
+    "Middleware",
+    "Next",
+    "TakibiAPI",
+    "ValidationResult",
+]
