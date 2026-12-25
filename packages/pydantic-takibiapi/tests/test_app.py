@@ -7,7 +7,7 @@ import sys
 from typing import Annotated, Any, Literal, NoReturn
 
 import pytest
-from pydantic import BaseModel, ConfigDict, Field, computed_field
+from pydantic import AliasChoices, AliasPath, BaseModel, ConfigDict, Field, computed_field
 from pydantic.alias_generators import to_camel
 
 import takibiapi
@@ -661,6 +661,83 @@ def test_responses_have_the_names_in_the_document() -> None:
     ]
     assert set(schemas["Thread"]["properties"]) == set(wire)
     assert set(schemas["Message"]["properties"]) == {"from"}
+
+
+class PageParams(Model):
+    page_size: int = Field(validation_alias="pageSize")
+    sort_by: str = Field("id", validation_alias=AliasChoices("sortBy", "sort"))
+
+
+class PageId(Model):
+    page_id: int = Field(validation_alias="pageId")
+
+
+class PageIdByName(Model):  # the alias is for responses only
+    model_config = ConfigDict(validate_by_alias=False, validate_by_name=True)
+
+    page_id: int = Field(alias="pageId")
+
+
+class OnlyAliasPath(Model):
+    page_id: int = Field(validation_alias=AliasPath("ids", 0))
+
+
+def parameters_app(path: str, part: str, schema: Any, answer: Any) -> TakibiAPI:
+    request: Any = {part: schema}
+
+    class getPageRoute(
+        createRoute(
+            {"method": "get", "path": path, "request": request, "responses": {200: {"description": "The page"}}}
+        )
+    ):
+        pass
+
+    def handler(c: Context[Any]):
+        return c.text(answer(c.req))
+
+    handler.__annotations__["c"] = Context[getPageRoute]
+    return TakibiAPI().openapi(getPageRoute, handler)
+
+
+def documented_parameters(app: TakibiAPI, path: str) -> list[str]:
+    doc = app.getOpenAPIDocument({"openapi": "3.1.0", "info": {"title": "t", "version": "1"}})
+    return [p["name"] for p in doc["paths"][path]["get"]["parameters"]]
+
+
+@pytest.mark.parametrize(("part", "target"), [("query", "query"), ("headers", "header"), ("cookies", "cookie")])
+def test_parameters_have_the_names_pydantic_reads(part: str, target: Any) -> None:
+    def answer(req: Any) -> str:
+        page = req.valid(target)
+        return f"{page.page_size} {page.sort_by}"
+
+    def send(**names: str) -> takibiapi.Response:
+        if part == "query":
+            return run(app, "/pages?" + "&".join(f"{k}={v}" for k, v in names.items()))
+        return run(app, "/pages", headers=names if part == "headers" else cookie(names))
+
+    def cookie(names: dict[str, str]) -> dict[str, str]:
+        return {"cookie": "; ".join(f"{k}={v}" for k, v in names.items())}
+
+    app = parameters_app("/pages", part, PageParams, answer)
+    assert documented_parameters(app, "/pages") == ["pageSize", "sortBy"]
+    assert send(pageSize="5").text() == "5 id"
+    assert send(pageSize="5", sortBy="name").text() == "5 name"
+    assert send(pageSize="5", sort="name").text() == "5 name"  # the other choice
+    assert send(pageSize="5", sort="date", sortBy="name").text() == "5 name"  # both: the first choice
+    assert errors(send(sortBy="name")) == [(target, "pageSize", "missing")]
+
+
+@pytest.mark.parametrize(("schema", "name"), [(PageId, "pageId"), (PageIdByName, "page_id")])
+def test_path_parameters_have_the_names_in_the_path(schema: Any, name: str) -> None:
+    path = f"/pages/{{{name}}}"
+    app = parameters_app(path, "params", schema, lambda req: str(req.valid("param").page_id))
+    assert documented_parameters(app, path) == [name]
+    assert run(app, "/pages/7").text() == "7"
+
+
+def test_a_parameter_needs_a_name() -> None:
+    with pytest.raises(TypeError, match=r"OnlyAliasPath\.page_id .*AliasPath"):
+        parameters_app("/pages", "query", OnlyAliasPath, str)
 
 
 if __name__ == "__main__":

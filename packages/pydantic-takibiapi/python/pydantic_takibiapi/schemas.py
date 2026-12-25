@@ -17,7 +17,7 @@ from collections.abc import Iterator
 from typing import Any, Literal, Union, get_args, get_origin
 
 import pydantic
-from pydantic import BaseModel, TypeAdapter
+from pydantic import AliasChoices, BaseModel, TypeAdapter
 from pydantic.fields import FieldInfo
 from pydantic.json_schema import JsonSchemaMode
 
@@ -75,19 +75,40 @@ def _repeats(annotation: Any) -> bool:
     return any(a in (list, tuple, set, frozenset) or get_origin(a) in (list, tuple, set, frozenset) for a in args)
 
 
+def _names(model: type[BaseModel], name: str, field: FieldInfo) -> list[str]:
+    """The names pydantic reads a parameter from, the documented one first. ``alias`` and
+    ``alias_generator`` set the ``validation_alias`` too."""
+    alias = field.validation_alias
+    if alias is None or model.model_config.get("validate_by_alias") is False:
+        return [name]
+    choices = alias.choices if isinstance(alias, AliasChoices) else [alias]
+    names = [choice for choice in choices if isinstance(choice, str)]
+    if not names:
+        raise TypeError(f"{model.__name__}.{name} has no name to be sent under (its validation_alias is an AliasPath)")
+    return names
+
+
 class _Checker:
-    __slots__ = ("_adapter", "names")
+    __slots__ = ("_adapter", "_choices", "names")
 
     def __init__(self, tp: Any, target: str) -> None:
         self._adapter = _strict_adapter(tp)
+        self.names: list[tuple[str, bool]] = []
+        self._choices: list[list[str]] = []  # the names of each parameter that has several
         if target == "json":
-            self.names: list[tuple[str, bool]] = []
             return
         if not (isinstance(tp, type) and issubclass(tp, BaseModel)):
             raise TypeError(f"request {target} parts must be a Model, got {tp!r}")
-        self.names = [(f.alias or name, _repeats(f.annotation)) for name, f in tp.model_fields.items()]
+        for name, field in tp.model_fields.items():
+            names = _names(tp, name, field)
+            self.names += [(n, _repeats(field.annotation)) for n in names]
+            if len(names) > 1:
+                self._choices.append(names)
 
     def decode(self, value: Any, *, coerce: bool) -> Any:
+        for names in self._choices:  # pydantic reads the first one sent, and would refuse the others as undeclared
+            for spare in [n for n in names if n in value][1:]:
+                value = {k: v for k, v in value.items() if k != spare}
         try:  # parameters arrive as text: convert ("7" -> 7) even though the model is strict
             return self._adapter.validate_python(value, strict=False if coerce else None)
         except pydantic.ValidationError as exc:
@@ -140,7 +161,7 @@ class _DocBuilder:
         out: list[dict[str, Any]] = []
         for name, field in tp.model_fields.items():
             param: dict[str, Any] = {
-                "name": field.alias or name,
+                "name": _names(tp, name, field)[0],
                 "in": location,
                 "required": location == "path" or field.is_required(),
                 "schema": self.of(typing.Annotated[field.annotation, _without_alias(field)]),
