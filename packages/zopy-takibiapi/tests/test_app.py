@@ -408,6 +408,9 @@ def test_cookies_codecs_and_refinements() -> None:
     assert errors(run(app, "/signup", method="POST", json=signup("password1"), headers={"cookie": "session=s"})) == [
         ("cookie", "session", "too_small")
     ]
+    # Only the declared cookies are taken, so those of other tools pass.
+    others = {"cookie": f"_ga=GA1.1; {COOKIE['cookie']}"}
+    assert run(app, "/signup", method="POST", json=signup("password1"), headers=others).json()["theme"] == "dark"
 
 
 def test_responses_by_status_and_media_type() -> None:

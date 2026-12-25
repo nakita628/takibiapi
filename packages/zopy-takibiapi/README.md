@@ -50,7 +50,7 @@ Every object, nested ones included, must be `z.StrictObject` (or `OpenAPIObject`
 
 ## Checks
 
-- **Requests**: `c.req.valid(...)` gives the parsed value. A failure gets **422** with Zod's issue codes as `code`, or what your [`defaultHook`](../takibiapi#validation-errors) answers.
+- **Requests**: `c.req.valid(...)` gives the parsed value. Undeclared query keys, headers and cookies are ignored. A failure gets **422** with Zod's issue codes as `code`, or what your [`defaultHook`](../takibiapi#validation-errors) answers.
 - **Responses**: `c.json(value, status)` encodes `value` with the schema declared for that status, or for `"default"` (`safeEncode`: checked, codecs to their wire form). A mismatch raises `ResponseValidationError` and answers **500** (details in the log, not in the response).
 
 ```python
