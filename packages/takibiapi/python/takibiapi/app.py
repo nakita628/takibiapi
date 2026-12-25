@@ -445,7 +445,9 @@ async def _check_request(entry: _Entry, c: Context[Any]) -> Response | None:
                 raw = {name: headers[name.lower()] for name, _ in checker.names if name.lower() in headers}
                 data = checker.decode(raw, coerce=True)
             elif target == "cookie":
-                data = checker.decode(req.cookie(), coerce=True)
+                cookies = req.cookie()
+                raw = {name: cookies[name] for name, _ in checker.names if name in cookies}
+                data = checker.decode(raw, coerce=True)
             else:
                 content_type = req.header("content-type") or ""
                 if "json" not in content_type:

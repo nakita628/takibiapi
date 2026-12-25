@@ -177,6 +177,7 @@ def test_query() -> None:
         ("query", "limit", "greater_than_equal"),
         ("query", "status", "literal_error"),
     ]
+    assert run(app, "/todos?utm_source=mail").status == 200  # only the declared keys are taken
 
 
 def test_json_body_is_strict() -> None:
@@ -393,6 +394,9 @@ def test_cookies_are_checked() -> None:
         ("cookie", "session", "string_too_short")
     ]
     assert errors(run(app, "/items", method="POST", json={"name": "x"})) == [("cookie", "session", "missing")]
+    # Only the declared cookies are taken, so those of other tools pass.
+    others = {"cookie": f"_ga=GA1.1; {COOKIE['cookie']}"}
+    assert run(app, "/items", method="POST", json={"name": "x"}, headers=others).json()["name"] == "x:dark"
 
 
 def test_responses_by_status_and_media_type() -> None:
