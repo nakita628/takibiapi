@@ -160,6 +160,18 @@ def test_dumps_default_without_rust(monkeypatch: pytest.MonkeyPatch) -> None:
     assert schema.dumps([Opaque(1), Color.RED], default=_opaque) == b'[{"opaque":1},"red"]'
 
 
+@pytest.mark.parametrize("rust", [True, False])
+def test_dumps_names_what_it_cannot_write(rust: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    if not rust:
+        monkeypatch.setattr(schema, "_core", None)
+    with pytest.raises(TypeError, match="Object of type Opaque is not JSON serializable"):
+        schema.dumps({"x": [Opaque(1)]})
+    loop: list[Any] = []
+    loop.append(loop)
+    with pytest.raises(ValueError, match="Circular reference"):
+        schema.dumps(loop)
+
+
 @needs_core
 def test_dumps_leaves_the_rest_to_python() -> None:
     for value in (float("nan"), {1: "int key"}, "\ud800", object(), {"x": float("inf")}):

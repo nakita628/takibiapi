@@ -510,8 +510,21 @@ def to_json(value: Any) -> Any:
     return value
 
 
+def not_serializable(value: Any) -> TypeError:
+    return TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+
+
+def _default(value: Any) -> Any:
+    """``to_json`` as ``json``'s ``default``, which would report a value it gets back unchanged as a
+    circular reference."""
+    out = to_json(value)
+    if out is value:
+        raise not_serializable(value)
+    return out
+
+
 # One encoder instance: ``json.dumps`` re-reads its keyword arguments on every call.
-_py_encode = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"), default=to_json).encode
+_py_encode = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"), default=_default).encode
 
 
 def dumps(value: Any, default: Callable[[Any], Any] | None = None) -> bytes:
@@ -523,7 +536,7 @@ def dumps(value: Any, default: Callable[[Any], Any] | None = None) -> bytes:
         if out is not None:
             return out
     if default is None:
-        return _utf8(_py_encode(value), value, to_json)
+        return _utf8(_py_encode(value), value, _default)
 
     def chained(o: Any) -> Any:
         out = to_json(o)

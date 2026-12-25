@@ -59,6 +59,8 @@ app.onError(lambda c: c.json({"error": str(c.error)}, 500))  # replaces the 500,
 
 `c.json` takes a dict too, `c.json({"message": "takibi🔥"}, 200)`, or a list of dicts for an array. A type checker sees the fields of an instance; the keys and values of a dict are only checked at run time.
 
+Where no response is declared for the status, as in `app.notFound` or middleware, a dict is written as it is and an instance as its own schema writes it.
+
 ## OpenAPI
 
 Schemas come from pydantic's JSON Schema; every model is a component (`Name-Input` / `Name-Output` when reading and writing differ). `"3.0.x"` documents are converted from it.

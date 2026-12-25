@@ -2,14 +2,16 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import json
 import sys
-from typing import Any
+from typing import Any, NoReturn
 
 import pytest
 
 import takibiapi
 from zopy_takibiapi import (
     Context,
+    Next,
     OpenAPIObject,
     ResponseValidationError,
     TakibiAPI,
@@ -520,6 +522,92 @@ def test_default_hook() -> None:
         responses = doc["paths"][path]["get"]["responses"]
         assert set(responses) == {"200", "400", "404"}
         assert responses["400"]["content"]["application/json"]["schema"] == {"$ref": "#/components/schemas/ApiError"}
+
+
+class Page(OpenAPIObject):
+    items = z.array(Todo)
+
+
+class getBareRoute(
+    createRoute({"method": "get", "path": "/bare", "responses": {418: {"description": "No schema"}}}),
+):
+    pass
+
+
+def undeclared(place: str, value: Any) -> takibiapi.Response:
+    """``c.json(value, 418)`` where no response is declared for it, so nothing says how to write it."""
+
+    def answer(c: Context[Any]):
+        return c.json(value, 418)
+
+    async def middleware(c: Context[Any], next: Next) -> takibiapi.Response:
+        return answer(c)
+
+    def bare(c: Context[getBareRoute]):
+        return answer(c)
+
+    def broken(c: Context[getTodoRoute]) -> NoReturn:
+        raise RuntimeError("broken")
+
+    match place:
+        case "notFound":
+            return run(TakibiAPI().notFound(answer), "/nope")
+        case "middleware":
+            return run(TakibiAPI().openapi(getTodoRoute, getTodoRouteHandler).use(middleware), "/todos/1")
+        case "onError":
+            return run(TakibiAPI().openapi(getTodoRoute, broken).onError(answer), "/todos/1")
+        case "defaultHook":
+            app = TakibiAPI(defaultHook=lambda result, c: answer(c))
+            return run(app.openapi(getTodoRoute, getTodoRouteHandler), "/todos/0")
+        case _:
+            return run(TakibiAPI().openapi(getBareRoute, bare), "/bare")
+
+
+@pytest.mark.parametrize("place", ["notFound", "middleware", "onError", "defaultHook", "a status without a schema"])
+def test_instances_without_a_declared_response(place: str) -> None:
+    todo = TODOS[1]
+    declared = run(make_app(), "/todos/1").body
+    res = undeclared(place, todo)
+    assert (res.status, res.headers["content-type"], res.body) == (418, "application/json", declared)
+    wire = json.loads(declared)
+    for value, expected in (
+        ([todo, {"todo": todo}], [wire, {"todo": wire}]),
+        (Page(items=[wire]), {"items": [wire]}),
+        ({"anything": True}, {"anything": True}),  # a dict is written as it is
+    ):
+        res = undeclared(place, value)
+        assert (res.status, res.json()) == (418, expected)
+
+
+def failure(value: Any) -> Exception:
+    """What ``c.json(value)`` raises where no response is declared."""
+    seen: list[Any] = []
+    app = TakibiAPI().notFound(lambda c: c.json(value, 404)).onError(lambda c: seen.append(c.error))
+    assert run(app, "/nope").status == 500
+    return seen[0]
+
+
+def test_what_cannot_be_written_is_named() -> None:
+    class Opaque:
+        pass
+
+    assert repr(failure({"x": Opaque()})) == "TypeError('Object of type Opaque is not JSON serializable')"
+    loose = failure(Loose(x=1))  # as in a declared response, only strict schemas are taken
+    assert repr(loose) == "TypeError('Object of type Loose is not JSON serializable')"
+    assert "Loose is not strict" in str(loose.__cause__)
+
+
+def test_an_instance_that_no_longer_matches_its_class() -> None:
+    todo = Todo(id=1, title="Buy milk", completed=False, createdAt=CREATED)
+    todo.title = ""
+    error = failure(todo)
+    assert isinstance(error, ResponseValidationError)
+    assert (error.status, [issue["path"] for issue in error.issues]) == (404, [["title"]])
+
+
+def test_instances_as_a_request_body() -> None:
+    res = run(make_app(), "/todos", method="POST", json=NewTodo(title="Walk"), headers=HEADERS)
+    assert (res.status, res.json()["title"]) == (201, "Walk")
 
 
 def test_refined_loose_objects_are_still_rejected() -> None:
