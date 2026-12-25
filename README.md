@@ -1,7 +1,5 @@
 # TakibiAPI
 
-[![Sponsor](https://img.shields.io/github/sponsors/nakita628?label=Sponsor&logo=GitHub)](https://github.com/sponsors/nakita628)
-
 REST APIs for Python whose OpenAPI document, request checks and handler types come from one route declaration.
 
 | Package | |
@@ -61,10 +59,6 @@ uv run just check  # lint, type-check and test, as CI does
 ```
 
 To release a change, add a [changeset](.changeset/README.md) to its pull request. Once that is merged, GitHub Actions opens a pull request with the new versions and changelogs, merges it when CI passes, and publishes the packages to PyPI.
-
-## Sponsor
-
-If TakibiAPI helps you, please consider [sponsoring its development](https://github.com/sponsors/nakita628).
 
 ## License
 
