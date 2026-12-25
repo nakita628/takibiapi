@@ -139,6 +139,53 @@ app.use(cors({"origin": ["https://a.example"], "credentials": True, "maxAge": 60
 
 Options: `origin` (`"*"`, an origin, a list, or `(origin, c) -> origin | None`), `allowMethods`, `allowHeaders`, `exposeHeaders`, `maxAge`, `credentials`. Preflights (`OPTIONS`) are answered with 204.
 
+## Static files
+
+`serveStatic` answers `GET` and `HEAD` with the files under `root`, as Hono's: the request path is the file's path (a directory gives its `index.html`), and a path without a file goes on to the rest of the app.
+
+```python
+from takibiapi.serve_static import serveStatic
+
+app.use(serveStatic({"root": "./public"}), prefix="/assets")  # /assets/app.js is ./public/assets/app.js
+```
+
+`app.use` looks for a file before the routes run, and `app.notFound` only for the paths without a route. That is the place for the page of a single-page app, one file (`path`) whatever the request path:
+
+```python
+dist = Path(__file__).parent / "dist"
+
+
+def noSuchPath(c: Context[Any]):
+    return problem(404, "Not Found", f"No route for {c.req.method} {c.req.path}.", c.req.path)
+
+
+app.use(serveStatic({"root": dist}), prefix="/assets")
+app.notFound(noSuchPath, prefix="/api")  # an unknown API path is still a 404,
+app.notFound(noSuchPath, prefix="/assets")  # and so is a missing asset;
+app.notFound(serveStatic({"root": dist, "path": "index.html"}))  # any other path gets the page
+```
+
+**Every file under `root` is public**, dotfiles too, so point it at a build directory and not at the project. Nothing outside it is served: not for `..`, encoded separators or absolute paths, nor through a symlink that leaves it.
+
+| Option | |
+| --- | --- |
+| `root` | the directory with the files; a relative one is taken from the directory the app starts in |
+| `path` | the one file under `root` to answer with |
+| `rewriteRequestPath` | `(path) -> path`, the file for a request path: `lambda path: path.removeprefix("/static")` |
+| `mimes` | content types by extension, on top of the built-in ones: `{"md": "text/markdown; charset=utf-8"}` |
+| `onFound` | called as `(path, c)` before a file is sent, e.g. to set `cache-control` with `c.header(...)` |
+| `onNotFound` | called as `(path, c)` when there is no file |
+
+Files are read into memory and sent whole, without `etag`, `last-modified` or range requests: enough for a built frontend, not for large downloads or video. Files whose names change with their content need no revalidation when `onFound` says so:
+
+```python
+def cacheForever(path: str, c: Context[Any]) -> None:
+    c.header("cache-control", "public, max-age=31536000, immutable")
+
+
+app.use(serveStatic({"root": dist, "onFound": cacheForever}), prefix="/assets")
+```
+
 ## Cookies
 
 `takibiapi.cookie` reads and sets cookies, plain or signed:

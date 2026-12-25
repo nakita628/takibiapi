@@ -385,7 +385,11 @@ class TakibiAPI:
             return {"type": "http.request", "body": await protocol(), "more_body": False}
 
         res = await self.handle(method, scope.path, scope.query_string.encode("latin-1"), scope.headers, receive)
-        protocol.response_bytes(res.status, _header_items(res.headers), b"" if method == "HEAD" else res.body)
+        headers, body = _header_items(res.headers), res.body
+        if method == "HEAD":  # no body, but the length of the one GET sends, as on ASGI
+            headers.append(("content-length", str(len(body))))
+            body = b""
+        protocol.response_bytes(res.status, headers, body)
 
     async def request(
         self,
