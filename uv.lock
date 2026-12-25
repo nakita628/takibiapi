@@ -328,7 +328,7 @@ requires-dist = [{ name = "takibiapi", editable = "packages/takibiapi" }]
 
 [[package]]
 name = "takibiapi"
-version = "0.3.0"
+version = "0.3.1"
 source = { editable = "packages/takibiapi" }
 
 [[package]]
