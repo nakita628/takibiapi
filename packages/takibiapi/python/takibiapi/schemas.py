@@ -6,11 +6,12 @@ provide their own.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import functools
+from collections.abc import Callable, Mapping
 from typing import Any, Literal, Protocol
 
 from .problems import ValidationProblem
-from .schema import Codec, SchemaBuilder, fields, is_object_type, is_sequence, unwrap
+from .schema import Codec, SchemaBuilder, fields, is_object_type, is_sequence, loads, not_serializable, unwrap
 
 
 class Checker(Protocol):
@@ -111,4 +112,22 @@ class TypeSchemas:
         return _TypeDocBuilder(openapi31=openapi31)
 
 
-__all__ = ["Checker", "DocBuilder", "Encoder", "ResponseEncoders", "Schemas", "TypeSchemas"]
+def json_default(schemas: Schemas) -> Callable[[Any], Any]:
+    """``dumps``'s ``default`` for JSON that no response is declared for (``c.json`` in
+    ``app.notFound``, in middleware, ...): an instance of a schema, written as its class would be as
+    a declared response."""
+    encoder_of = functools.cache(schemas.response_encoder)
+
+    def default(value: Any) -> Any:
+        try:
+            encoder = encoder_of(type(value))
+        except Exception as exc:  # not a schema, or not one these schemas take
+            raise not_serializable(value) from exc
+        if encoder is None:
+            raise not_serializable(value)
+        return loads(encoder.encode_json(value))
+
+    return default
+
+
+__all__ = ["Checker", "DocBuilder", "Encoder", "ResponseEncoders", "Schemas", "TypeSchemas", "json_default"]

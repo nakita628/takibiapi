@@ -71,11 +71,12 @@ def problem(status: int, title: str, detail: str, instance: str, type_: str = "a
 
 
 class ResponseValidationError(Exception):
-    """A handler's ``c.json(...)`` does not match the type the route declares for that status
-    (only with schemas that check responses). The server broke its own contract: a 500."""
+    """A ``c.json(...)`` does not match the type the route declares for that status or, where none is
+    declared, an instance does not match its own (only with schemas that check responses). The server
+    broke its own contract: a 500."""
 
     def __init__(self, status: int, media_type: str, issues: list[dict[str, Any]]) -> None:
-        super().__init__(f"response {status} {media_type} does not match the route's schema: {issues}")
+        super().__init__(f"response {status} {media_type} does not match its schema: {issues}")
         self.status = status
         self.media_type = media_type
         self.issues = issues
@@ -245,14 +246,20 @@ class Context(Generic[TR]):
     """``c`` in a handler. ``Context[getTodoRoute]`` types ``c.req.valid(...)`` from the route's
     request types and ``c.json(...)`` from its responses."""
 
-    __slots__ = ("_headers", "_responses", "_vars", "error", "req")
+    __slots__ = ("_headers", "_json_default", "_responses", "_vars", "error", "req")
 
-    def __init__(self, req: Request[TR], responses: ResponseEncoders | None = None) -> None:
+    def __init__(
+        self,
+        req: Request[TR],
+        responses: ResponseEncoders | None = None,
+        json_default: Callable[[Any], Any] | None = None,
+    ) -> None:
         self.req = req
         self.error: Exception | None = None  # the exception an ``onError`` handler answers
         self._headers: dict[str, HeaderValue] | None = None
         self._vars: dict[str, Any] | None = None
         self._responses = responses  # what ``json`` checks, or None when responses are not checked
+        self._json_default = json_default  # ``dumps``'s, for what ``json`` writes without a declared response
 
     # ``value`` is one of the route's response bodies, and ``status`` one of its statuses (any status
     # when the route declares "default"). A status left out is 200, so it must be declared too.
@@ -277,13 +284,15 @@ class Context(Generic[TR]):
         """A JSON response. ``value`` and ``status`` are typed by the route's responses (for the
         type checker). With takibi's own schemas it is written as it is; schemas that check
         responses (``pydantic-takibiapi``) take a dict as well, and raise
-        :class:`ResponseValidationError` when ``value`` does not match."""
+        :class:`ResponseValidationError` when ``value`` does not match. Where no response is
+        declared (``app.notFound``, middleware, ...), they write a dict as it is and an instance as
+        its own class says."""
+        media_type, encoder = JSON_TYPE, None
         if self._responses is not None:
             encoders = self._responses.get(status)
             if encoders is None:  # not declared: the "default" response describes it, if there is one
                 encoders = self._responses.get("default")
             if encoders:
-                media_type = JSON_TYPE
                 if headers:
                     for k, v in headers.items():
                         if k.lower() == "content-type":
@@ -292,13 +301,11 @@ class Context(Generic[TR]):
                     encoder = encoders[media_type]
                 else:  # the status is declared with another JSON media type (application/problem+json)
                     encoder = next((e for name, e in encoders.items() if e is not None and "json" in name), None)
-                if encoder is not None:
-                    try:
-                        body = encoder.encode_json(value)
-                    except ValidationError as exc:
-                        raise ResponseValidationError(status, media_type, exc.issues) from None
-                    return self._respond(body, status, headers, JSON_TYPE)
-        return self._respond(dumps(value), status, headers, JSON_TYPE)
+        try:
+            body = dumps(value, self._json_default) if encoder is None else encoder.encode_json(value)
+        except ValidationError as exc:
+            raise ResponseValidationError(status, media_type, exc.issues) from None
+        return self._respond(body, status, headers, JSON_TYPE)
 
     @overload
     def text(

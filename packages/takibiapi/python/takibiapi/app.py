@@ -19,7 +19,7 @@ from .openapi import OpenAPIConfig, build_document, check_config
 from .route import AnyRoute, ResponseConfig, StatusCode, route_class
 from .router import new_router
 from .schema import ValidationError, dumps
-from .schemas import Checker, Encoder, ResponseEncoders, Schemas, TypeSchemas
+from .schemas import Checker, Encoder, ResponseEncoders, Schemas, TypeSchemas, json_default
 
 Handler = Callable[[Context[Any]], Response | Awaitable[Response]]
 Next = Callable[[], Awaitable[Response]]
@@ -141,6 +141,7 @@ class TakibiAPI:
         self._on_error_fallbacks: list[_Fallback] = []
         self._not_found_fallbacks: list[_Fallback] = []
         self._documents: dict[int, bytes] = {}
+        self._json_default = json_default(self.schemas)
 
     # -- routes ------------------------------------------------------------------------------- #
     def openapi(
@@ -280,6 +281,7 @@ class TakibiAPI:
         c: Context[Any] = Context(
             Request(method, path, params, query_string, raw_headers or [], receive),
             entry.responses if entry is not None else None,
+            self._json_default,
         )
         if self._middleware:
             chain = [m for prefix, m in self._middleware if _under(prefix, path)]
@@ -404,7 +406,7 @@ class TakibiAPI:
         path, _, query = path.partition("?")
         merged = {k.lower(): v for k, v in (headers or {}).items()}
         if json is not None:
-            payload = dumps(json)
+            payload = dumps(json, self._json_default)
             merged.setdefault("content-type", "application/json")
         else:
             payload = body.encode() if isinstance(body, str) else (body or b"")
