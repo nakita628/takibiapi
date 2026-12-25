@@ -77,13 +77,15 @@ builtins-ignorelist = ["next"]
 [tool.ruff.lint.per-file-ignores]
 # Routes and handlers are named like operationIds (getTodoRoute, getTodoRouteHandler).
 "packages/*/tests/**" = ["N801", "N802"]
+# Scripts talk to the terminal.
+"scripts/**" = ["T20"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["takibiapi", "pydantic_takibiapi", "zopy_takibiapi", "takibi_swagger_ui"]
 
 # ---------------------------------------------------------------- pyright
 [tool.pyright]
-include = ["packages"]
+include = ["packages", "scripts"]
 exclude = ["**/__pycache__", "**/.venv", "target", "**/dist"]
 venvPath = "."
 venv = ".venv"
@@ -99,4 +101,5 @@ testpaths = [
     "packages/pydantic-takibiapi/tests",
     "packages/zopy-takibiapi/tests",
     "packages/takibi-swagger-ui/tests",
+    "scripts",
 ]
