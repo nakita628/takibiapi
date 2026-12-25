@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 from collections.abc import Awaitable, Callable, Mapping
 from typing import TYPE_CHECKING, Any, Generic, Literal, TypeVar, overload
@@ -42,8 +43,9 @@ class Response:
     def __init__(self, body: bytes = b"", status: int = 200, headers: Mapping[str, HeaderValue] | None = None) -> None:
         self.body = body
         self.status = status
+        # A copy, lists included: ``headers`` may be a constant, and middleware changes these.
         self.headers: dict[str, HeaderValue] = (
-            {} if headers is None else headers if isinstance(headers, dict) else dict(headers)
+            {} if headers is None else {k: list(v) if isinstance(v, list) else v for k, v in headers.items()}
         )
 
     def json(self) -> Any:
@@ -62,6 +64,16 @@ class TypedResponse(Response):
     one, so a ``Response`` built by hand is a type error there."""
 
     __slots__ = ()
+
+
+def own_copy(res: Response) -> Response:
+    """``res`` with headers of its own: what ``await next()`` gives a middleware to change. ``res`` itself
+    may be a constant of the app or come from a cache, and answer other requests too."""
+    if type(res) is TypedResponse or type(res) is Response:
+        return type(res)(res.body, res.status, res.headers)
+    out = copy.copy(res)  # a subclass, which may have more attributes
+    out.headers = Response(headers=res.headers).headers
+    return out
 
 
 def problem(status: int, title: str, detail: str, instance: str, type_: str = "about:blank", **extra: Any) -> Response:
@@ -386,4 +398,6 @@ class Context(Generic[TR]):
             merged.update(self._headers)
         if headers:
             merged.update({k.lower(): v for k, v in headers.items()})
-        return TypedResponse(payload, status, merged)
+        res = TypedResponse(payload, status)
+        res.headers = merged  # already its own
+        return res

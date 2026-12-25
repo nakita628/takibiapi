@@ -249,6 +249,33 @@ def test_loads_leaves_the_rest_to_python(data: bytes) -> None:
     assert schema.loads(data) == expected or math.isnan(expected)
 
 
+def nested(depth: int, opening: bytes = b"[", inner: bytes = b"", closing: bytes = b"]") -> bytes:
+    return opening * depth + inner + closing * depth
+
+
+NESTED = {
+    "arrays": nested,
+    "objects": lambda depth: nested(depth, b'{"a":', b"1", b"}"),
+    # What Rust leaves to Python's json (NaN, a byte order mark) has the same limit.
+    "NaN": lambda depth: b"[NaN," + nested(depth - 1) + b"]",
+    "BOM": lambda depth: b"\xef\xbb\xbf" + nested(depth),
+}
+
+
+@pytest.mark.parametrize("rust", [True, False])
+@pytest.mark.parametrize("make", NESTED.values(), ids=NESTED)
+def test_loads_limits_nesting(make: Any, rust: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reading is recursive, so nesting without a limit is a stack overflow: the end of the process."""
+    if not rust:
+        monkeypatch.setattr(schema, "_core", None)
+    assert repr(schema.loads(make(schema.MAX_DEPTH))) == repr(json.loads(make(schema.MAX_DEPTH)))
+    for depth in (schema.MAX_DEPTH + 1, 100_000):
+        with pytest.raises(ValueError, match="nested more than 200 levels"):
+            schema.loads(make(depth))
+    wide = b"[" + b"[[]]," * 1000 + b"[]]"  # many arrays, none of them deep
+    assert len(schema.loads(wide)) == 1001
+
+
 @needs_core
 def test_random_round_trip() -> None:
     rng = random.Random(1)

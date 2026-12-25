@@ -74,7 +74,7 @@ Query keys, headers and cookies that the route does not declare are ignored.
 
 Only types are checked: `Annotated` keywords (`minLength`, `maximum`, ...) are written to the document but not checked, and responses are not checked at run time. For those, use [pydantic-takibiapi](../pydantic-takibiapi) or [zopy-takibiapi](../zopy-takibiapi).
 
-A wrong type gets **422** Problem Details (`errors: [{in, path, code, message}]`), or [your own response](#validation-errors); invalid JSON gets **400**, a required body with another Content-Type **415**.
+A wrong type gets **422** Problem Details (`errors: [{in, path, code, message}]`), or [your own response](#validation-errors); invalid JSON, or JSON nested more than 200 levels deep, gets **400**, a required body with another Content-Type **415**.
 
 ## Errors
 
@@ -130,7 +130,25 @@ A mounted app has its own hook, or its parent's when it has none. Invalid JSON (
 
 ## Middleware and CORS
 
-`app.use(middleware, prefix="/api")` runs `async def mw(c, next)` around the handlers. CORS, as Hono's `hono/cors`:
+`app.use(middleware, prefix="/api")` runs `async def mw(c, next)` around the handlers:
+
+```python
+async def signedIn(c, next):
+    user = await findUser(c.req.header("authorization"))
+    if user is None:
+        return problem(401, "Unauthorized", "Sign in first.", c.req.path)
+    c.set("user", user)
+    res = await next()
+    res.headers["cache-control"] = "private"
+    return res
+
+
+app.use(signedIn, prefix="/orgs/{orgId}")  # /orgs/7 and everything under it
+```
+
+`prefix` is whole path segments, read as in a route's path, and without one the middleware runs for every request. The middleware of a mounted app (`app.route("/orgs/{orgId}", orgs)`) runs for the paths under its prefix. `await next()` is the response, for the middleware to change: what it sets in `res.headers` is for this request only.
+
+CORS, as Hono's `hono/cors`:
 
 ```python
 from takibiapi.cors import cors

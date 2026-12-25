@@ -41,11 +41,20 @@ mod _core {
 
     use crate::encode::write_any;
     use crate::env::Ctx;
-    use crate::json::{Fail, Parser};
+    use crate::json::{Fail, Parser, MAX_DEPTH};
     use crate::plan::{build_plan, Plan};
 
-    fn malformed(at: usize) -> PyErr {
-        PyValueError::new_err(format!("Malformed JSON at byte {at}"))
+    /// What a read that failed gives Python: ``ValueError`` for JSON it refuses, None for input left
+    /// to Python's ``json``.
+    fn refused<T>(fail: Fail) -> PyResult<Option<T>> {
+        match fail {
+            Fail::Malformed(at) => Err(PyValueError::new_err(format!("Malformed JSON at byte {at}"))),
+            Fail::TooDeep => Err(PyValueError::new_err(format!(
+                "JSON nested more than {MAX_DEPTH} levels deep"
+            ))),
+            Fail::Unsupported => Ok(None),
+            Fail::Py(err) => Err(err),
+        }
     }
 
     /// ``(ok, value)``: the typed value, or the issues when it does not match.
@@ -80,8 +89,8 @@ mod _core {
             result(py, out, &cx)
         }
 
-        /// Parse and check JSON bytes in one pass. ``ValueError`` for malformed JSON; None for
-        /// input left to Python's ``json``.
+        /// Parse and check JSON bytes in one pass. ``ValueError`` for malformed JSON and for JSON
+        /// nested too deep; None for input left to Python's ``json``.
         fn decode_json(&self, py: Python<'_>, data: &[u8]) -> PyResult<Option<Checked>> {
             let mut cx = Ctx::default();
             let run = |cx: &mut Ctx| -> Result<_, Fail> {
@@ -92,9 +101,7 @@ mod _core {
             };
             match run(&mut cx) {
                 Ok(out) => Ok(Some(result(py, out, &cx)?)),
-                Err(Fail::Malformed(at)) => Err(malformed(at)),
-                Err(Fail::Unsupported) => Ok(None),
-                Err(Fail::Py(err)) => Err(err),
+                Err(fail) => refused(fail),
             }
         }
     }
@@ -116,7 +123,8 @@ mod _core {
         }
     }
 
-    /// ``(json.loads(data),)``; ``ValueError`` for malformed JSON, None for input left to Python.
+    /// ``(json.loads(data),)``; ``ValueError`` for malformed JSON and for JSON nested too deep, None
+    /// for input left to Python.
     #[pyfunction]
     fn loads(py: Python<'_>, data: &[u8]) -> PyResult<Option<(Py<PyAny>,)>> {
         let run = || -> Result<_, Fail> {
@@ -127,9 +135,7 @@ mod _core {
         };
         match run() {
             Ok(v) => Ok(Some((v.unbind(),))),
-            Err(Fail::Malformed(at)) => Err(malformed(at)),
-            Err(Fail::Unsupported) => Ok(None),
-            Err(Fail::Py(err)) => Err(err),
+            Err(fail) => refused(fail),
         }
     }
 

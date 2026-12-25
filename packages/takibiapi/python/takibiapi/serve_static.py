@@ -120,8 +120,8 @@ _MIME_TYPES = {
     "zip": "application/zip",
 }
 
-# A request path that names no file: "." and ".." segments, "//" (another way to write a path, which
-# the prefix of a middleware would not match), "\" (a separator on Windows) and NUL.
+# A request path that names no file: "." and ".." segments, "//" (a file has one path), "\" (a separator
+# on Windows) and NUL.
 _NOT_A_FILE = re.compile(r"(?:^|/)\.\.?(?:/|$)|//|[\\\0]")
 # The errors of a path with no file. Others (a file that may not be read, too many open files) are
 # the server's, and go to ``onError``.

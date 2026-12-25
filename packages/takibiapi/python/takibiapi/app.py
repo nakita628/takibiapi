@@ -14,10 +14,10 @@ import typing
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any, Literal, NamedTuple, Self, TypeVar, get_args, get_origin
 
-from .context import Context, MalformedJSONError, RawHeaders, Request, Response, TypedResponse, problem
+from .context import Context, MalformedJSONError, RawHeaders, Request, Response, TypedResponse, own_copy, problem
 from .openapi import OpenAPIConfig, build_document, check_config
 from .route import AnyRoute, ResponseConfig, StatusCode, route_class
-from .router import new_router
+from .router import Prefix, new_router
 from .schema import ValidationError, dumps
 from .schemas import Checker, Encoder, ResponseEncoders, Schemas, TypeSchemas, json_default
 
@@ -102,14 +102,14 @@ class _Fallback:
 
     __slots__ = ("depth", "fn", "is_middleware", "prefix")
 
-    def __init__(self, fn: Fallback, prefix: str, depth: int = 0) -> None:
+    def __init__(self, fn: Fallback, prefix: Prefix, depth: int = 0) -> None:
         self.fn: Callable[..., Any] = fn  # called as ``fn(c)`` or ``fn(c, next)``, by is_middleware
         self.prefix = prefix
         self.depth = depth
         self.is_middleware = _arity(fn) >= 2
 
-    def mounted(self, prefix: str) -> _Fallback:
-        return _Fallback(self.fn, prefix + self.prefix, self.depth + 1)
+    def mounted(self, prefix: Prefix) -> _Fallback:
+        return _Fallback(self.fn, Prefix(prefix.text + self.prefix.text), self.depth + 1)
 
 
 class TakibiAPI:
@@ -137,7 +137,7 @@ class TakibiAPI:
             responses = defaultHookResponses or {}
             self._hook = _Hook(defaultHook, responses, self._encoders(responses))
         self._routes: list[tuple[type[AnyRoute], _Hook | None]] = []
-        self._middleware: list[tuple[str, Middleware]] = []
+        self._middleware: list[tuple[Prefix, Middleware]] = []
         self._on_error_fallbacks: list[_Fallback] = []
         self._not_found_fallbacks: list[_Fallback] = []
         self._documents: dict[int, bytes] = {}
@@ -175,32 +175,36 @@ class TakibiAPI:
         return self
 
     def route(self, prefix: str, app: TakibiAPI) -> Self:
-        """Mount ``app``'s routes and middleware under ``prefix`` (``app.route("/v1", v1)``)."""
+        """Mount ``app``'s routes and middleware under ``prefix``: ``app.route("/v1", v1)``, or with
+        parameters, ``app.route("/orgs/{orgId}", orgs)``."""
         if type(app.schemas) is not type(self.schemas):
             raise TypeError(
                 f"cannot mount a {type(app).__name__} app with other schemas into a {type(self).__name__} app"
             )
-        prefix = prefix.rstrip("/")
+        at = Prefix(prefix)
         for method, path, entry in app._registrations:
-            self._add(method, prefix + path, entry.with_hook(self._hook))
-        for pattern, middleware in app._middleware:
-            self._middleware.append((prefix + pattern, middleware))
-        self._on_error_fallbacks.extend(f.mounted(prefix) for f in app._on_error_fallbacks)
-        self._not_found_fallbacks.extend(f.mounted(prefix) for f in app._not_found_fallbacks)
+            self._add(method, at.join(path), entry.with_hook(self._hook))
+        for under, middleware in app._middleware:
+            self._middleware.append((Prefix(at.text + under.text), middleware))
+        self._on_error_fallbacks.extend(f.mounted(at) for f in app._on_error_fallbacks)
+        self._not_found_fallbacks.extend(f.mounted(at) for f in app._not_found_fallbacks)
         for route, hook in app._routes:
-            self._routes.append((route_class({**route.config, "path": prefix + route.path}), hook or self._hook))
+            self._routes.append((route_class({**route.config, "path": at.join(route.path)}), hook or self._hook))
         self._documents.clear()
         return self
 
     def use(self, middleware: Middleware, *, prefix: str = "") -> Self:
         """Run ``middleware`` around the handlers (only under ``prefix`` if given)::
 
-        async def cors(c, next):
-            res = await next()
-            res.headers["access-control-allow-origin"] = "*"
-            return res
+            async def cors(c, next):
+                res = await next()
+                res.headers["access-control-allow-origin"] = "*"
+                return res
+
+        ``prefix`` is whole path segments, read as in a route's path: ``"/orgs/{orgId}"`` covers
+        ``/orgs/7`` and ``/orgs/7/users``, not ``/orgs``.
         """
-        self._middleware.append((prefix.rstrip("/"), middleware))
+        self._middleware.append((Prefix(prefix), middleware))
         return self
 
     def onError(self, *handlers: Fallback, prefix: str = "") -> Self:  # noqa: N802
@@ -216,7 +220,7 @@ class TakibiAPI:
         mounted app (``app.route``) come first for its paths; at the same depth, registration
         order. An exception from a handler here is logged and answered by the built-in response.
         """
-        self._on_error_fallbacks.extend(_Fallback(fn, prefix.rstrip("/")) for fn in handlers)
+        self._on_error_fallbacks.extend(_Fallback(fn, Prefix(prefix)) for fn in handlers)
         return self
 
     def notFound(self, *handlers: Fallback, prefix: str = "") -> Self:  # noqa: N802
@@ -226,7 +230,7 @@ class TakibiAPI:
             app.notFound(lambda c: c.text("not here", 404))
             app.notFound(mw, lambda c: c.text("no such API", 404), prefix="/api")
         """
-        self._not_found_fallbacks.extend(_Fallback(fn, prefix.rstrip("/")) for fn in handlers)
+        self._not_found_fallbacks.extend(_Fallback(fn, Prefix(prefix)) for fn in handlers)
         return self
 
     # -- OpenAPI documents ---------------------------------------------------------------------- #
@@ -284,18 +288,22 @@ class TakibiAPI:
             self._json_default,
         )
         if self._middleware:
-            chain = [m for prefix, m in self._middleware if _under(prefix, path)]
+            chain = [m for prefix, m in self._middleware if prefix.covers(path)]
             if chain:
                 return await self._through(chain, 0, entry, c)
         return await self._dispatch(entry, c)
 
     async def _through(self, chain: list[Middleware], i: int, entry: _Entry | None, c: Context[Any]) -> Response:
+        """The answer of the middleware in ``chain`` from ``i``, around the handler. Past the first, it is
+        what ``await next()`` gives the one before."""
         if i == len(chain):
-            return await self._dispatch(entry, c)
-        try:
-            return await chain[i](c, lambda: self._through(chain, i + 1, entry, c))
-        except Exception as exc:
-            return await self._answer_error(exc, c)
+            res = await self._dispatch(entry, c)
+        else:
+            try:
+                res = await chain[i](c, lambda: self._through(chain, i + 1, entry, c))
+            except Exception as exc:
+                res = await self._answer_error(exc, c)
+        return own_copy(res) if i and isinstance(res, Response) else res
 
     async def _dispatch(self, entry: _Entry | None, c: Context[Any]) -> Response:
         try:
@@ -352,7 +360,7 @@ class TakibiAPI:
             out = await out
         if out is not None and not isinstance(out, Response):
             raise TypeError(f"{fallback.fn.__qualname__} returned {type(out).__name__}, not a Response")
-        return out
+        return own_copy(out) if i and out is not None else out
 
     # -- ASGI ------------------------------------------------------------------------------------ #
     async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
@@ -516,13 +524,9 @@ def _check_handler(route: type[AnyRoute], handler: Callable[..., Any]) -> None:
         raise TypeError(f"{name} must take the route's context: {expected}")
 
 
-def _under(prefix: str, path: str) -> bool:
-    return not prefix or path == prefix or path.startswith(prefix + "/")
-
-
 def _chain(fallbacks: list[_Fallback], path: str) -> list[_Fallback]:
     """The handlers for ``path``: the more deeply mounted first, then in registration order."""
-    return sorted((f for f in fallbacks if _under(f.prefix, path)), key=lambda f: -f.depth)
+    return sorted((f for f in fallbacks if f.prefix.covers(path)), key=lambda f: -f.depth)
 
 
 def _arity(fn: Callable[..., Any]) -> int:

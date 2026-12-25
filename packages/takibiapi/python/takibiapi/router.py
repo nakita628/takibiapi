@@ -7,6 +7,7 @@ this Python one otherwise; both give the same results.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from . import schema
@@ -15,6 +16,25 @@ from . import schema
 def new_router() -> Any:
     core = schema._core
     return core.Router() if core is not None else Router()
+
+
+class Prefix:
+    """What ``app.use(mw, prefix=...)`` and ``app.route(prefix, app)`` take. It covers the paths that the
+    router reads as being under it: ``{name}`` is any one segment, and empty segments do not count
+    (``//admin`` is ``/admin``), so that no other spelling of a path gets past a middleware."""
+
+    __slots__ = ("covers", "text")
+
+    def __init__(self, prefix: str) -> None:
+        segments = _split(prefix)
+        self.text = "".join(f"/{s}" for s in segments)  # "" covers every path
+        pattern = "/+".join("[^/]+" if _is_param(s) else re.escape(s) for s in segments)
+        # ``covers(path)``: a match (true) or None.
+        self.covers = re.compile(rf"/*{pattern}(?:/|\Z)" if segments else "").match
+
+    def join(self, path: str) -> str:
+        """The path of a route of an app mounted here."""
+        return f"{self.text}{path}" if path.startswith("/") else f"{self.text}/{path}"
 
 
 class _Node:
