@@ -1,5 +1,15 @@
 # pydantic-takibiapi
 
+## 0.4.0
+
+### Minor Changes
+
+- **Breaking**: a response has the aliases of its model's fields, as the OpenAPI document does. `from_: str = Field(alias="from")` was answered as `from_`, and is now `from`. To keep answering `from_`, use `validation_alias="from"` in place of `alias`
+
+### Patch Changes
+
+- A query, header or cookie parameter with a `validation_alias` is read and documented under that name. It was documented under its Python name, which answered 422. A path parameter was read, and is now documented under that name too. With `AliasChoices` each name is read and the document has the first; an `AliasPath` alone is a `TypeError` in `app.openapi`
+
 ## 0.3.0
 
 ### Minor Changes
