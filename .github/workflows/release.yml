@@ -217,7 +217,7 @@ jobs:
             {"name": "wheels-linux-x86_64",  "runner": "ubuntu-latest",    "kind": "wheel", "target": "x86_64"},
             {"name": "wheels-linux-aarch64", "runner": "ubuntu-24.04-arm", "kind": "wheel", "target": "aarch64"},
             {"name": "wheels-macos-x86_64",  "runner": "macos-15-intel",   "kind": "wheel", "target": "x86_64"},
-            {"name": "wheels-macos-aarch64", "runner": "macos-14",         "kind": "wheel", "target": "aarch64"},
+            {"name": "wheels-macos-aarch64", "runner": "macos-15",         "kind": "wheel", "target": "aarch64"},
             {"name": "wheels-windows-x64",   "runner": "windows-latest",   "kind": "wheel", "target": "x64"},
             {"name": "sdist",                "runner": "ubuntu-latest",    "kind": "sdist", "target": ""}
           ]'
