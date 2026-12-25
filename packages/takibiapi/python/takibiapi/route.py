@@ -12,8 +12,20 @@ from __future__ import annotations
 
 import inspect
 import types
-from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any, ClassVar, Generic, Literal, NotRequired, Protocol, TypedDict, TypeVar, overload
+from collections.abc import Mapping, Sequence
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    ClassVar,
+    Generic,
+    Literal,
+    Never,
+    NotRequired,
+    Protocol,
+    TypedDict,
+    TypeVar,
+    overload,
+)
 
 if TYPE_CHECKING:  # typing.ReadOnly is 3.13+; annotations are never evaluated at run time
     from typing_extensions import ReadOnly
@@ -317,122 +329,143 @@ _R = TypeVar("_R")
 _K = TypeVar("_K", bound=StatusCode | Literal["default"])
 
 
-@overload
-def createRoute(config: _OperationConfig[_R, _K]) -> type[Route[Any, Any, Any, Any, _R, _K]]: ...
+# A response body as plain data: a dict, or a list of dicts for an array. No type checker can match its
+# keys and values with a schema, so ``c.json`` takes one only where responses are checked at run time.
+PlainBody = Mapping[str, Any] | Sequence[Mapping[str, Any]]
+
+# What the routes' ``c.json`` takes besides the declared bodies: ``PlainBody``, or ``Never`` (nothing).
+D = TypeVar("D", covariant=True)
 
 
-# A dict literal with a "request" key cannot match the overload above (TypedDicts reject extra
-# keys), although pyright's overlap check treats the shapes below as its structural subtypes.
-@overload
-def createRoute(  # pyright: ignore[reportOverlappingOverload]
-    config: _RouteP[_P, _R, _K],
-) -> type[Route[_P, Any, Any, Any, _R, _K]]: ...
+class CreateRoute(Protocol[D]):
+    """The type of ``createRoute``, over what ``c.json`` takes besides the declared bodies."""
+
+    @overload
+    def __call__(self, config: _OperationConfig[_R, _K]) -> type[Route[Any, Any, Any, Any, _R | D, _K]]: ...
+
+    # A dict literal with a "request" key cannot match the overload above (TypedDicts reject extra
+    # keys), although pyright's overlap check treats the shapes below as its structural subtypes.
+    @overload
+    def __call__(  # pyright: ignore[reportOverlappingOverload]
+        self,
+        config: _RouteP[_P, _R, _K],
+    ) -> type[Route[_P, Any, Any, Any, _R | D, _K]]: ...
+
+    @overload
+    def __call__(  # pyright: ignore[reportOverlappingOverload]
+        self,
+        config: _RouteQ[_Q, _R, _K],
+    ) -> type[Route[Any, _Q, Any, Any, _R | D, _K]]: ...
+
+    @overload
+    def __call__(  # pyright: ignore[reportOverlappingOverload]
+        self,
+        config: _RouteH[_H, _R, _K],
+    ) -> type[Route[Any, Any, Any, _H, _R | D, _K]]: ...
+
+    @overload
+    def __call__(  # pyright: ignore[reportOverlappingOverload]
+        self,
+        config: _RouteB[_J, _R, _K],
+    ) -> type[Route[Any, Any, _J, Any, _R | D, _K]]: ...
+
+    @overload
+    def __call__(  # pyright: ignore[reportOverlappingOverload]
+        self,
+        config: _RoutePQ[_P, _Q, _R, _K],
+    ) -> type[Route[_P, _Q, Any, Any, _R | D, _K]]: ...
+
+    @overload
+    def __call__(  # pyright: ignore[reportOverlappingOverload]
+        self,
+        config: _RoutePH[_P, _H, _R, _K],
+    ) -> type[Route[_P, Any, Any, _H, _R | D, _K]]: ...
+
+    @overload
+    def __call__(  # pyright: ignore[reportOverlappingOverload]
+        self,
+        config: _RoutePB[_P, _J, _R, _K],
+    ) -> type[Route[_P, Any, _J, Any, _R | D, _K]]: ...
+
+    @overload
+    def __call__(  # pyright: ignore[reportOverlappingOverload]
+        self,
+        config: _RouteQH[_Q, _H, _R, _K],
+    ) -> type[Route[Any, _Q, Any, _H, _R | D, _K]]: ...
+
+    @overload
+    def __call__(  # pyright: ignore[reportOverlappingOverload]
+        self,
+        config: _RouteQB[_Q, _J, _R, _K],
+    ) -> type[Route[Any, _Q, _J, Any, _R | D, _K]]: ...
+
+    @overload
+    def __call__(  # pyright: ignore[reportOverlappingOverload]
+        self,
+        config: _RouteHB[_J, _H, _R, _K],
+    ) -> type[Route[Any, Any, _J, _H, _R | D, _K]]: ...
+
+    @overload
+    def __call__(  # pyright: ignore[reportOverlappingOverload]
+        self,
+        config: _RoutePQH[_P, _Q, _H, _R, _K],
+    ) -> type[Route[_P, _Q, Any, _H, _R | D, _K]]: ...
+
+    @overload
+    def __call__(  # pyright: ignore[reportOverlappingOverload]
+        self,
+        config: _RoutePQB[_P, _Q, _J, _R, _K],
+    ) -> type[Route[_P, _Q, _J, Any, _R | D, _K]]: ...
+
+    @overload
+    def __call__(  # pyright: ignore[reportOverlappingOverload]
+        self,
+        config: _RoutePHB[_P, _J, _H, _R, _K],
+    ) -> type[Route[_P, Any, _J, _H, _R | D, _K]]: ...
+
+    @overload
+    def __call__(  # pyright: ignore[reportOverlappingOverload]
+        self,
+        config: _RouteQHB[_Q, _J, _H, _R, _K],
+    ) -> type[Route[Any, _Q, _J, _H, _R | D, _K]]: ...
+
+    @overload
+    def __call__(  # pyright: ignore[reportOverlappingOverload]
+        self,
+        config: _RoutePQHB[_P, _Q, _J, _H, _R, _K],
+    ) -> type[Route[_P, _Q, _J, _H, _R | D, _K]]: ...
+
+    # Anything else (cookies only, a dict built at run time).
+    @overload
+    def __call__(  # pyright: ignore[reportOverlappingOverload]
+        self,
+        config: RouteConfig[_P, _Q, _J, _H, _R, _K],
+    ) -> type[Route[_P, _Q, _J, _H, _R | D, _K]]: ...
 
 
-@overload
-def createRoute(  # pyright: ignore[reportOverlappingOverload]
-    config: _RouteQ[_Q, _R, _K],
-) -> type[Route[Any, _Q, Any, Any, _R, _K]]: ...
-
-
-@overload
-def createRoute(  # pyright: ignore[reportOverlappingOverload]
-    config: _RouteH[_H, _R, _K],
-) -> type[Route[Any, Any, Any, _H, _R, _K]]: ...
-
-
-@overload
-def createRoute(  # pyright: ignore[reportOverlappingOverload]
-    config: _RouteB[_J, _R, _K],
-) -> type[Route[Any, Any, _J, Any, _R, _K]]: ...
-
-
-@overload
-def createRoute(  # pyright: ignore[reportOverlappingOverload]
-    config: _RoutePQ[_P, _Q, _R, _K],
-) -> type[Route[_P, _Q, Any, Any, _R, _K]]: ...
-
-
-@overload
-def createRoute(  # pyright: ignore[reportOverlappingOverload]
-    config: _RoutePH[_P, _H, _R, _K],
-) -> type[Route[_P, Any, Any, _H, _R, _K]]: ...
-
-
-@overload
-def createRoute(  # pyright: ignore[reportOverlappingOverload]
-    config: _RoutePB[_P, _J, _R, _K],
-) -> type[Route[_P, Any, _J, Any, _R, _K]]: ...
-
-
-@overload
-def createRoute(  # pyright: ignore[reportOverlappingOverload]
-    config: _RouteQH[_Q, _H, _R, _K],
-) -> type[Route[Any, _Q, Any, _H, _R, _K]]: ...
-
-
-@overload
-def createRoute(  # pyright: ignore[reportOverlappingOverload]
-    config: _RouteQB[_Q, _J, _R, _K],
-) -> type[Route[Any, _Q, _J, Any, _R, _K]]: ...
-
-
-@overload
-def createRoute(  # pyright: ignore[reportOverlappingOverload]
-    config: _RouteHB[_J, _H, _R, _K],
-) -> type[Route[Any, Any, _J, _H, _R, _K]]: ...
-
-
-@overload
-def createRoute(  # pyright: ignore[reportOverlappingOverload]
-    config: _RoutePQH[_P, _Q, _H, _R, _K],
-) -> type[Route[_P, _Q, Any, _H, _R, _K]]: ...
-
-
-@overload
-def createRoute(  # pyright: ignore[reportOverlappingOverload]
-    config: _RoutePQB[_P, _Q, _J, _R, _K],
-) -> type[Route[_P, _Q, _J, Any, _R, _K]]: ...
-
-
-@overload
-def createRoute(  # pyright: ignore[reportOverlappingOverload]
-    config: _RoutePHB[_P, _J, _H, _R, _K],
-) -> type[Route[_P, Any, _J, _H, _R, _K]]: ...
-
-
-@overload
-def createRoute(  # pyright: ignore[reportOverlappingOverload]
-    config: _RouteQHB[_Q, _J, _H, _R, _K],
-) -> type[Route[Any, _Q, _J, _H, _R, _K]]: ...
-
-
-@overload
-def createRoute(  # pyright: ignore[reportOverlappingOverload]
-    config: _RoutePQHB[_P, _Q, _J, _H, _R, _K],
-) -> type[Route[_P, _Q, _J, _H, _R, _K]]: ...
-
-
-# Anything else (cookies only, a dict built at run time).
-@overload
-def createRoute(  # pyright: ignore[reportOverlappingOverload]
-    config: RouteConfig[_P, _Q, _J, _H, _R, _K],
-) -> type[Route[_P, _Q, _J, _H, _R, _K]]: ...
-
-
-def createRoute(config: Any) -> Any:  # noqa: N802 (the conventional name)
-    """Define an operation. Returns a route class to subclass:
-    ``class getTodoRoute(createRoute({...})): ...``."""
+def _create_route(config: Any) -> Any:
     return route_class(config)
+
+
+createRoute: CreateRoute[Never] = _create_route  # noqa: N816 (the conventional name)
+"""Define an operation. Returns a route class to subclass:
+``class getTodoRoute(createRoute({...})): ...``."""
+
+createCheckedRoute: CreateRoute[PlainBody] = _create_route  # noqa: N816
+"""``createRoute`` for the packages whose apps check responses (``Schemas.response_encoder``), which
+export it under that name: ``c.json`` takes a dict too. The same function at run time."""
 
 
 __all__ = [
     "AnyRoute",
+    "CreateRoute",
+    "PlainBody",
     "RequestConfig",
     "ResponseConfig",
     "Route",
     "RouteConfig",
     "SchemaLike",
     "StatusCode",
+    "createCheckedRoute",
     "createRoute",
 ]

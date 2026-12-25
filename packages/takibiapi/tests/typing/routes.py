@@ -3,9 +3,18 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Literal, TypedDict, reveal_type
+from typing import Any, Literal, TypedDict, reveal_type
 
-from takibiapi import Context, Response, ResponseConfig, TakibiAPI, TypedResponse, createRoute
+from takibiapi import (
+    Context,
+    Hook,
+    Response,
+    ResponseConfig,
+    TakibiAPI,
+    TypedResponse,
+    ValidationResult,
+    createRoute,
+)
 
 
 class TodoParams(TypedDict):
@@ -175,3 +184,26 @@ app.openapi(createTodoRoute, createTodoRouteHandler)
 app.openapi(withDefaultRoute, withDefaultRouteHandler)
 app.openapi(getOtherRoute, returnsTyped)
 app.openapi(getOtherRoute, returnsResponse)  # pyright: ignore[reportArgumentType]  # a plain Response is not a declared one
+
+
+# -- defaultHook ------------------------------------------------------------------------------- #
+def defaultHook(result: ValidationResult, c: Context[Any]):
+    reveal_type(result.target, expected_text="Literal['param', 'query', 'header', 'cookie', 'json']")
+    if result.target == "json":
+        return c.json(Problem(detail=result.issues[0]["message"]), 400)
+    return None  # the built-in 422
+
+
+async def asyncHook(result: ValidationResult, c: Context[Any]) -> Response | None:
+    return None
+
+
+def wrongHook(result: ValidationResult, c: Context[Any]) -> str:
+    return "x"
+
+
+hooks: list[Hook] = [defaultHook, asyncHook, lambda result, c: c.text(result.target, 400)]
+TakibiAPI(defaultHook=defaultHook, defaultHookResponses=errors)  # shared responses, as in a route
+TakibiAPI(defaultHook=defaultHook, defaultHookResponses={400: {"description": "bad"}, "default": {"description": ""}})
+TakibiAPI(defaultHook=wrongHook)  # pyright: ignore[reportArgumentType]
+TakibiAPI(defaultHook=defaultHook, defaultHookResponses={999: {"description": "x"}})  # pyright: ignore[reportArgumentType]  # no such status

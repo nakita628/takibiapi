@@ -7,7 +7,7 @@ from typing import Annotated, Any, ClassVar, Literal, NotRequired, TypedDict
 
 import pytest
 
-from takibiapi import Context, Response, TakibiAPI, createRoute, schema
+from takibiapi import Context, Response, TakibiAPI, ValidationProblem, ValidationResult, createRoute, schema
 from takibiapi.app import FallbackNext, Next
 
 
@@ -568,6 +568,158 @@ def test_mounted_middleware_is_prefixed() -> None:
     run(app, "/v1/todos/1")
     run(app, "/todos")
     assert seen == ["/v1/todos/1"]
+
+
+# -- defaultHook ------------------------------------------------------------------------------ #
+@dataclass
+class ApiError:
+    code: str
+    fields: dict[str, str]
+
+
+def api_error(result: ValidationResult, c: Context[Any]):
+    fields = {".".join(map(str, issue["path"])): issue["code"] for issue in result.issues}
+    return c.json(ApiError(f"invalid_{result.target}", fields), 400)
+
+
+API_ERROR: Any = {400: {"description": "Invalid request", "content": {"application/json": {"schema": ApiError}}}}
+INFO: Any = {"openapi": "3.1.0", "info": {"title": "t", "version": "1"}}
+
+
+def with_routes(app: TakibiAPI) -> TakibiAPI:
+    app.openapi(getTodoRoute, getTodoRouteHandler).openapi(listTodosRoute, listTodosRouteHandler)
+    app.openapi(postTodosRoute, postTodosRouteHandler).openapi(postEchoRoute, postEchoRouteHandler)
+    return app
+
+
+def test_default_hook_answers_every_request_part() -> None:
+    app = with_routes(TakibiAPI(defaultHook=api_error))
+    post: dict[str, Any] = {"method": "POST", "json": {"title": 1, "tags": ["a", 2]}}
+    for path, kwargs, code, fields in (
+        ("/todos/abc", {}, "invalid_param", {"todoId": "invalid_type"}),
+        ("/todos?limit=x&status=nope", {}, "invalid_query", {"limit": "invalid_type", "status": "invalid_value"}),
+        ("/todos", post, "invalid_header", {"x-api-key": "missing"}),
+        ("/echo", {"method": "POST"}, "invalid_cookie", {"session": "missing"}),
+        ("/todos", {**post, "headers": HEADERS}, "invalid_json", {"title": "invalid_type", "tags.1": "invalid_type"}),
+    ):
+        res = run(app, path, **kwargs)
+        assert (res.status, res.headers["content-type"]) == (400, "application/json"), path
+        assert res.json() == {"code": code, "fields": fields}
+    assert run(app, "/todos/1").status == 200
+
+
+def test_default_hook_may_leave_the_built_in_response() -> None:
+    seen: list[ValidationResult] = []
+
+    async def bodies_only(result: ValidationResult, c: Context[Any]) -> Response | None:
+        seen.append(result)
+        return c.text("bad body", 400) if result.target == "json" else None
+
+    app = with_routes(TakibiAPI(defaultHook=bodies_only))
+    built_in = run(make_app(), "/todos/abc")
+    res = run(app, "/todos/abc")
+    assert (res.status, res.headers, res.json()) == (422, built_in.headers, built_in.json())
+    assert run(app, "/todos", method="POST", json={}, headers=HEADERS).text() == "bad body"
+    assert seen == [
+        ("param", [{"path": ["todoId"], "code": "invalid_type", "message": "Expected integer, received str"}]),
+        ("json", [{"path": ["title"], "code": "missing", "message": "Required"}]),
+    ]
+
+
+def test_default_hook_does_not_answer_a_body_that_cannot_be_read() -> None:
+    app = with_routes(TakibiAPI(defaultHook=api_error))  # no issues to report: as without a hook
+    for body, content_type, status in (("{", "application/json", 400), ("x", "text/plain", 415)):
+        res = run(app, "/todos", method="POST", body=body, headers={**HEADERS, "content-type": content_type})
+        assert (res.status, res.headers["content-type"]) == (status, "application/problem+json")
+
+
+def test_a_failing_default_hook_is_an_error() -> None:
+    def broken(result: ValidationResult, c: Context[Any]) -> Response:
+        raise RuntimeError("the hook broke")
+
+    app = with_routes(TakibiAPI(defaultHook=broken))
+    app.onError(lambda c: c.text(str(c.error), 503))
+    assert (run(app, "/todos/abc").status, run(app, "/todos/abc").text()) == (503, "the hook broke")
+    not_a_response: Any = lambda result, c: {"not": "a response"}  # noqa: E731
+    app = with_routes(TakibiAPI(defaultHook=not_a_response))
+    app.onError(lambda c: c.text(str(c.error), 503))
+    assert run(app, "/todos/abc").text() == "defaultHook returned dict, not a Response (use c.json(...))"
+
+
+def test_mounted_apps_keep_their_default_hook() -> None:
+    v1 = with_routes(TakibiAPI(defaultHook=lambda result, c: c.text("v1", 400)))
+    v2 = with_routes(TakibiAPI())  # no hook of its own
+    app = with_routes(TakibiAPI(defaultHook=lambda result, c: c.text("root", 400))).route("/v1", v1).route("/v2", v2)
+    assert run(app, "/v1/todos/abc").text() == "v1"
+    assert run(app, "/v2/todos/abc").text() == "root"  # else the parent's
+    assert run(app, "/todos/abc").text() == "root"
+    assert run(v2, "/todos/abc").status == 422  # v2 alone is as it was
+    outer = TakibiAPI(defaultHook=lambda result, c: c.text("outer", 400)).route("/api", app)
+    assert [run(outer, f"/api{p}/todos/abc").text() for p in ("/v1", "/v2", "")] == ["v1", "root", "root"]
+
+
+def test_default_hook_responses_are_documented() -> None:
+    def statuses(app: TakibiAPI, path: str = "/todos/{todoId}", method: str = "get") -> dict[str, Any]:
+        return app.getOpenAPIDocument(INFO)["paths"][path][method]["responses"]
+
+    app = with_routes(TakibiAPI(defaultHook=api_error, defaultHookResponses=API_ERROR))
+    app.openapi(getFailRoute, getFailRouteHandler).openapi(deleteTodoRoute, deleteTodoRouteHandler)
+    assert list(statuses(app)) == ["400", "200", "404"]  # in place of the built-in 422
+    assert statuses(app)["400"] == {
+        "description": "Invalid request",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiError"}}},
+    }
+    components = app.getOpenAPIDocument(INFO)["components"]["schemas"]
+    assert "ApiError" in components
+    assert "ValidationProblem" not in components
+    # Without declared responses the document cannot tell what the hook answers: only what routes declare.
+    assert list(statuses(with_routes(TakibiAPI(defaultHook=api_error)))) == ["200", "404"]
+    # A hook that answers some parts only declares the built-in response next to its own.
+    problem_json = {"application/problem+json": {"schema": ValidationProblem}}
+    both = {**API_ERROR, 422: {"description": "Invalid", "content": problem_json}}
+    app = with_routes(TakibiAPI(defaultHook=api_error, defaultHookResponses=both))
+    assert list(statuses(app)) == ["400", "422", "200", "404"]
+
+
+def test_a_status_the_route_declares_is_documented_as_declared() -> None:
+    class getStrictRoute(
+        createRoute(
+            {
+                "method": "get",
+                "path": "/strict/{todoId}",
+                "request": {"params": TodoIdParams},
+                "responses": {200: {"description": "ok"}, 400: {"description": "Its own"}},
+            }
+        )
+    ):
+        pass
+
+    class getOpenRoute(createRoute({"method": "get", "path": "/open", "responses": {200: {"description": "ok"}}})):
+        pass
+
+    def strict(c: Context[Any]):
+        return c.text("x")
+
+    strict.__annotations__["c"] = Context[getStrictRoute]
+
+    def open_(c: Context[Any]):
+        return c.text("x")
+
+    open_.__annotations__["c"] = Context[getOpenRoute]
+    sub = TakibiAPI().openapi(getStrictRoute, strict).openapi(getOpenRoute, open_)
+    app = TakibiAPI(defaultHook=api_error, defaultHookResponses=API_ERROR).route("/v1", sub)
+    paths = app.getOpenAPIDocument(INFO)["paths"]
+    assert paths["/v1/strict/{todoId}"]["get"]["responses"] == {
+        "200": {"description": "ok"},
+        "400": {"description": "Its own"},
+    }
+    assert list(paths["/v1/open"]["get"]["responses"]) == ["200"]  # nothing to check, nothing to answer
+    assert list(sub.getOpenAPIDocument(INFO)["paths"]["/strict/{todoId}"]["get"]["responses"]) == ["422", "200", "400"]
+
+
+def test_default_hook_responses_need_the_hook() -> None:
+    with pytest.raises(TypeError, match="pass the hook too"):
+        TakibiAPI(defaultHookResponses=API_ERROR)
 
 
 def test_a_body_rust_cannot_read_is_read_by_python() -> None:

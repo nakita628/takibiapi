@@ -1,7 +1,7 @@
 # pyright: reportUnnecessaryTypeIgnoreComment=true
 """Static types of routes and handlers (checked by pyright; see typing_test.py)."""
 
-from typing import reveal_type
+from typing import Any, TypedDict, reveal_type
 
 from zopy_takibiapi import Context, OpenAPIObject, TakibiAPI, createRoute, z
 
@@ -46,6 +46,8 @@ def putTodoRouteHandler(c: Context[putTodoRoute]):
     reveal_type(params.todoId, expected_text="int")
     reveal_type(body.title, expected_text="str")
     c.json(Problem(detail="x"), 404)
+    c.json({"id": 1, "title": "x"})  # a dict: its keys and values are checked at run time
+    c.json({"id": 1, "title": "x"}, 500)  # pyright: ignore[reportArgumentType]  # its status here
     c.json(TodoParams(todoId=1))  # pyright: ignore[reportArgumentType]  # not a declared body
     return c.json(Todo(id=params.todoId, title=body.title))
 
@@ -60,6 +62,20 @@ class listTodosRoute(
     )
 ):
     pass
+
+
+class TodoRow(TypedDict):
+    id: int
+    title: str
+
+
+def dicts(c: Context[listTodosRoute], rows: list[dict[str, Any]], typed: list[TodoRow]):
+    c.json([{"id": 1, "title": "x"}])
+    c.json(rows)
+    c.json(typed)
+    c.json([1])  # pyright: ignore[reportArgumentType]  # not dicts
+    c.json("x")  # pyright: ignore[reportArgumentType]
+    c.json([{"id": 1, "title": "x"}], 201)  # pyright: ignore[reportArgumentType]  # 201 is not declared
 
 
 def listTodosRouteHandler(c: Context[listTodosRoute]):

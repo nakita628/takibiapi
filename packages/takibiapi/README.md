@@ -72,7 +72,7 @@ params = c.req.valid("param")  # "/todos/7" -> {"todoId": 7}: text converted to 
 
 Only types are checked: `Annotated` keywords (`minLength`, `maximum`, ...) are written to the document but not checked, and responses are not checked at run time. For those, use [pydantic-takibiapi](../pydantic-takibiapi) or [zopy-takibiapi](../zopy-takibiapi).
 
-A wrong type gets **422** Problem Details (`errors: [{in, path, code, message}]`), invalid JSON **400**, a required body with another Content-Type **415**.
+A wrong type gets **422** Problem Details (`errors: [{in, path, code, message}]`), or [your own response](#validation-errors); invalid JSON gets **400**, a required body with another Content-Type **415**.
 
 ## Errors
 
@@ -95,6 +95,36 @@ app.notFound(report, lambda c: c.text("no such API", 404), prefix="/api")
 ```
 
 Without them, Takibi answers 500 / 404 Problem Details (and 405 with `Allow` for a known path), which also answer when a chain ends without a response.
+
+### Validation errors
+
+`defaultHook` answers a request part that does not match its type, as in `@hono/zod-openapi`:
+
+```python
+@dataclass
+class ApiError:
+    code: str
+    fields: dict[str, str]
+
+
+def defaultHook(result: ValidationResult, c: Context[Any]):
+    fields = {".".join(map(str, issue["path"])): issue["message"] for issue in result.issues}
+    return c.json(ApiError(f"invalid_{result.target}", fields), 400)
+
+
+app = TakibiAPI(
+    defaultHook=defaultHook,
+    defaultHookResponses={
+        400: {"description": "Invalid request", "content": {"application/json": {"schema": ApiError}}},
+    },
+)
+```
+
+`result.target` is the part (`"param"`, `"query"`, `"header"`, `"cookie"` or `"json"`) and `result.issues` its `[{path, code, message}]`. Return `None` to leave the answer to the built-in 422.
+
+`defaultHookResponses` is what the hook answers, for the document: it takes the place of the built-in 422 in every operation that checks a request, except for a status the route declares itself. Without it, the document has only the responses the routes declare.
+
+A mounted app has its own hook, or its parent's when it has none. Invalid JSON (400) and another Content-Type (415) have no issues to report and do not go through the hook.
 
 ## Middleware and CORS
 

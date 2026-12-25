@@ -13,6 +13,7 @@ from pydantic_takibiapi.model import Model, ValidationErrorItem, ValidationProbl
 from pydantic_takibiapi.schemas import PydanticSchemas
 from takibiapi import (
     Context,
+    Hook,
     Middleware,
     Next,
     OpenAPIConfig,
@@ -26,12 +27,14 @@ from takibiapi import (
     StatusCode,
     TypedResponse,
     ValidationError,
-    createRoute,
+    ValidationResult,
     problem,
 )
+from takibiapi.route import createCheckedRoute as createRoute
 
 __all__ = [
     "Context",
+    "Hook",
     "Middleware",
     "Model",
     "Next",
@@ -50,6 +53,7 @@ __all__ = [
     "ValidationError",
     "ValidationErrorItem",
     "ValidationProblem",
+    "ValidationResult",
     "createRoute",
     "problem",
 ]
