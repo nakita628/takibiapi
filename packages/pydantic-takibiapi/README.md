@@ -51,11 +51,13 @@ Every model, nested ones included, must be strict: subclass `Model` (a `BaseMode
 ## Checks
 
 - **Requests**: `c.req.valid(...)` gives a checked model instance. Path, query, header and cookie text is converted (`"7"` → `7`); JSON bodies are strict (`"1"` is not an `int`) and reject unknown keys. A failure gets **422** with pydantic's error types as `code`.
-- **Responses**: `c.json(value, status)` checks `value` against the model declared for that status. A mismatch raises `ResponseValidationError` and answers **500** (details in the log, not in the response).
+- **Responses**: `c.json(value, status)` checks `value` against the model declared for that status, or for `"default"`. A mismatch raises `ResponseValidationError` and answers **500** (details in the log, not in the response).
 
 ```python
 app.onError(lambda c: c.json({"error": str(c.error)}, 500))  # replaces the 500, ResponseValidationError included
 ```
+
+`c.json` takes a dict too, `c.json({"message": "takibi🔥"}, 200)`, or a list of dicts for an array. A type checker sees the fields of an instance; the keys and values of a dict are only checked at run time.
 
 ## OpenAPI
 

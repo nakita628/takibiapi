@@ -10,7 +10,7 @@ from .route import AnyRoute, Route
 from .schema import ValidationError, dumps, loads, parse_query
 
 if TYPE_CHECKING:
-    from .schemas import Encoder
+    from .schemas import ResponseEncoders
 
 Receive = Callable[[], Awaitable[dict[str, Any]]]
 # ASGI's (bytes, bytes) pairs, or an RSGI headers object (``.items()`` of str pairs).
@@ -247,12 +247,12 @@ class Context(Generic[TR]):
 
     __slots__ = ("_headers", "_responses", "_vars", "error", "req")
 
-    def __init__(self, req: Request[TR], responses: Mapping[int, Mapping[str, Encoder]] | None = None) -> None:
+    def __init__(self, req: Request[TR], responses: ResponseEncoders | None = None) -> None:
         self.req = req
         self.error: Exception | None = None  # the exception an ``onError`` handler answers
         self._headers: dict[str, HeaderValue] | None = None
         self._vars: dict[str, Any] | None = None
-        self._responses = responses  # {status: {media type: encoder}}: checked responses
+        self._responses = responses  # what ``json`` checks, or None when responses are not checked
 
     # ``value`` is one of the route's response bodies, and ``status`` one of its statuses (any status
     # when the route declares "default"). A status left out is 200, so it must be declared too.
@@ -276,17 +276,22 @@ class Context(Generic[TR]):
     ) -> TypedResponse:
         """A JSON response. ``value`` and ``status`` are typed by the route's responses (for the
         type checker). With takibi's own schemas it is written as it is; schemas that check
-        responses (``pydantic-takibiapi``) raise :class:`ResponseValidationError` when it does not
-        match."""
+        responses (``pydantic-takibiapi``) take a dict as well, and raise
+        :class:`ResponseValidationError` when ``value`` does not match."""
         if self._responses is not None:
             encoders = self._responses.get(status)
+            if encoders is None:  # not declared: the "default" response describes it, if there is one
+                encoders = self._responses.get("default")
             if encoders:
                 media_type = JSON_TYPE
                 if headers:
                     for k, v in headers.items():
                         if k.lower() == "content-type":
                             media_type = v.split(";", 1)[0].strip().lower()
-                encoder = encoders.get(media_type)
+                if media_type in encoders:
+                    encoder = encoders[media_type]
+                else:  # the status is declared with another JSON media type (application/problem+json)
+                    encoder = next((e for name, e in encoders.items() if e is not None and "json" in name), None)
                 if encoder is not None:
                     try:
                         body = encoder.encode_json(value)

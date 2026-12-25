@@ -51,11 +51,13 @@ Every object, nested ones included, must be `z.StrictObject` (or `OpenAPIObject`
 ## Checks
 
 - **Requests**: `c.req.valid(...)` gives the parsed value. A failure gets **422** with Zod's issue codes as `code`.
-- **Responses**: `c.json(value, status)` encodes `value` with the schema declared for that status (`safeEncode`: checked, codecs to their wire form). A mismatch raises `ResponseValidationError` and answers **500** (details in the log, not in the response).
+- **Responses**: `c.json(value, status)` encodes `value` with the schema declared for that status, or for `"default"` (`safeEncode`: checked, codecs to their wire form). A mismatch raises `ResponseValidationError` and answers **500** (details in the log, not in the response).
 
 ```python
 app.onError(lambda c: c.json({"error": str(c.error)}, 500))  # replaces the 500, ResponseValidationError included
 ```
+
+`c.json` takes a dict too, `c.json({"message": "takibi🔥"}, 200)`, or a list of dicts for an array. A type checker sees the fields of an instance; the keys and values of a dict are only checked at run time.
 
 ## OpenAPI
 

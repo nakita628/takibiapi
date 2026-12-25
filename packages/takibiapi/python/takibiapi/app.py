@@ -19,7 +19,7 @@ from .openapi import OpenAPIConfig, build_document, check_config
 from .route import AnyRoute, route_class
 from .router import new_router
 from .schema import ValidationError, dumps
-from .schemas import Checker, Encoder, Schemas, TypeSchemas
+from .schemas import Checker, Encoder, ResponseEncoders, Schemas, TypeSchemas
 
 Handler = Callable[[Context[Any]], Response | Awaitable[Response]]
 Next = Callable[[], Awaitable[Response]]
@@ -50,12 +50,12 @@ class _Entry:
         self,
         handler: Callable[..., Any],
         checks: list[tuple[str, Checker, bool]] | None = None,
-        responses: dict[int, dict[str, Encoder]] | None = None,
+        responses: ResponseEncoders | None = None,
     ) -> None:
         self.handler = handler
         self.is_async = inspect.iscoroutinefunction(handler)
         self.checks = checks or []  # (target, checker, required) for c.req.valid
-        self.responses = responses  # {status: {media type: encoder}} for c.json, or None
+        self.responses = responses  # for c.json, or None when responses are not checked
 
 
 class _Fallback:
@@ -114,15 +114,8 @@ class TakibiAPI:
                 checks.append(
                     ("json", self.schemas.checker(media["schema"], "json"), bool(body.get("required", False)))
                 )
-        responses: dict[int, dict[str, Encoder]] = {}
-        for status, response in (route.config.get("responses") or {}).items():
-            for media_type, media in (response.get("content") or {}).items():
-                if media.get("schema") is None or not str(status).isdigit():
-                    continue
-                encoder = self.schemas.response_encoder(media["schema"])
-                if encoder is not None:
-                    responses.setdefault(int(status), {})[media_type.lower()] = encoder
-        self._add(route.method, route.path, _Entry(handler, checks, responses or None))
+        encoders = self._encoders(route.config.get("responses") or {})
+        self._add(route.method, route.path, _Entry(handler, checks, encoders))
         self._routes.append(route)
         self._documents.clear()
         return self
@@ -205,6 +198,18 @@ class TakibiAPI:
     def _add(self, method: str, path: str, entry: _Entry) -> None:
         self._router.add(method, path, entry)
         self._registrations.append((method.upper(), path, entry))
+
+    def _encoders(self, responses: Mapping[Any, Any]) -> ResponseEncoders | None:
+        """What checks and writes ``c.json(...)`` for each declared response; ``None`` when nothing does."""
+        out: dict[int | str, dict[str, Encoder | None]] = {}
+        for status, response in responses.items():
+            encoders: dict[str, Encoder | None] = {}
+            for media_type, media in (response.get("content") or {}).items():
+                schema = media.get("schema")
+                encoders[media_type.lower()] = None if schema is None else self.schemas.response_encoder(schema)
+            out[int(status) if str(status).isdigit() else status] = encoders
+        checked = any(encoder is not None for encoders in out.values() for encoder in encoders.values())
+        return out if checked else None
 
     async def handle(
         self,

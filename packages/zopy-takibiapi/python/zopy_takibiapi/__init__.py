@@ -25,9 +25,9 @@ from takibiapi import (
     StatusCode,
     TypedResponse,
     ValidationError,
-    createRoute,
     problem,
 )
+from takibiapi.route import createCheckedRoute as createRoute
 from zopy_takibiapi.app import TakibiAPI
 from zopy_takibiapi.object import OpenAPIObject
 from zopy_takibiapi.problems import ValidationErrorItem, ValidationProblem

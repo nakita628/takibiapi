@@ -135,8 +135,7 @@ def postTodosRouteHandler(c: Context[postTodosRoute]):
 
 
 def getBrokenRouteHandler(c: Context[getBrokenRoute]):
-    # A dict that breaks positive(): checked at run time (the type checker would reject it too).
-    return c.json({"id": 0, "title": "x", "completed": False, "createdAt": CREATED}, 200)  # pyright: ignore[reportArgumentType]
+    return c.json({"id": 0, "title": "x", "completed": False, "createdAt": CREATED}, 200)  # breaks positive()
 
 
 def make_app() -> TakibiAPI:
@@ -369,7 +368,7 @@ def postSignupRouteHandler(c: Context[postSignupRoute]):
     if body.password == "taken-password":
         return c.json(Problem(title="Conflict", status=409), 409, {"content-type": "application/problem+json"})
     if body.password == "bad-problem":
-        return c.json({"title": 1}, 409, {"content-type": "application/problem+json"})  # pyright: ignore[reportArgumentType]
+        return c.json({"title": 1}, 409, {"content-type": "application/problem+json"})
     if body.password == "undeclared":
         return c.json({"anything": True}, 299)  # pyright: ignore[reportArgumentType]  # no schema: not checked
     return c.json(Accepted(theme=cookies.theme, startsAt=iso8601(body.startsAt)), 200)
@@ -414,6 +413,69 @@ def test_responses_by_status_and_media_type() -> None:
     )  # checked against Problem
     res = run(app, "/signup", method="POST", json=signup("undeclared"), headers=COOKIE)
     assert (res.status, res.json()) == (299, {"anything": True})  # an undeclared status is written as it is
+
+
+class Listing(z.StrictObject):
+    items = z.array(Todo)
+
+
+class getPlainRoute(
+    createRoute(
+        {
+            "method": "get",
+            "path": "/plain/{case}",
+            "responses": {
+                200: {"description": "The todos", "content": {"application/json": {"schema": z.array(Todo)}}},
+                201: {"description": "Nested", "content": {"application/json": {"schema": Listing}}},
+                409: {"description": "Conflict", "content": {"application/problem+json": {"schema": Problem}}},
+                "default": {"description": "Error", "content": {"application/json": {"schema": NotFound}}},
+            },
+        }
+    )
+):
+    pass
+
+
+def getPlainRouteHandler(c: Context[getPlainRoute]):
+    created = dt.datetime(2026, 1, 2, 3, 4, 5, tzinfo=dt.UTC)  # as in an instance: a codec field takes its Python value
+    todo = {"id": 1, "title": "Walk", "completed": False, "createdAt": created}
+    match c.req.param("case"):
+        case "list":
+            return c.json([todo, todo], 200)
+        case "nested":
+            return c.json({"items": [todo]}, 201)
+        case "misspelled":
+            return c.json([{**todo, "titel": "Walk"}], 200)
+        case "problem":  # without the content type: still checked against 409's schema
+            return c.json({"title": "Conflict", "status": 409}, 409)
+        case "problem-instance":
+            return c.json(Problem(title="Conflict", status=409), 409)
+        case "bad-problem":
+            return c.json({"title": "Conflict"}, 409)
+        case "default":
+            return c.json({"message": "down"}, 503)
+        case "default-instance":
+            return c.json(NotFound(message="down"), 503)
+        case _:
+            return c.json({"mesage": "down"}, 503)
+
+
+def test_dicts_are_checked_like_instances() -> None:
+    app = TakibiAPI().openapi(getPlainRoute, getPlainRouteHandler)
+    todo = {"id": 1, "title": "Walk", "completed": False, "createdAt": "2026-01-02T03:04:05Z"}
+    answers = {
+        "list": (200, [todo, todo]),
+        "nested": (201, {"items": [todo]}),
+        "problem": (409, {"title": "Conflict", "status": 409}),
+        "problem-instance": (409, {"title": "Conflict", "status": 409}),
+        "default": (503, {"message": "down"}),
+        "default-instance": (503, {"message": "down"}),
+    }
+    for case, expected in answers.items():
+        res = run(app, f"/plain/{case}")
+        assert (res.status, res.json()) == expected, case
+    for case in ("misspelled", "bad-problem", "bad-default"):
+        assert run(app, f"/plain/{case}").json()["title"] == "Internal Server Error", case
 
 
 def test_refined_loose_objects_are_still_rejected() -> None:
