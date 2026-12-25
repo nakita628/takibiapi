@@ -46,7 +46,7 @@ Import `TakibiAPI` from `pydantic_takibiapi`; everything else works as in Takibi
 
 ## Models
 
-Every model, nested ones included, must be strict: subclass `Model` (a `BaseModel` with `strict=True, extra="forbid"`). `app.openapi` raises `TypeError` otherwise. `Field` constraints, aliases and validators work as in pydantic.
+Every model, nested ones included, must be strict: subclass `Model` (a `BaseModel` with `strict=True, extra="forbid"`). `app.openapi` raises `TypeError` otherwise. `Field` constraints, aliases and validators work as in pydantic. A field with an `alias` has that name in requests, in responses and in the document; a `validation_alias` is for requests only, a `serialization_alias` for responses only.
 
 ## Checks
 
