@@ -9,9 +9,15 @@ use pyo3::types::{PyDict, PyFloat, PyList, PyString};
 
 use crate::env::env;
 
+/// How deep arrays and objects may be nested, as in pydantic's JSON parser. Reading is recursive, and
+/// so is whatever checks or writes the value next: without a limit, a body of brackets would overflow
+/// the stack. ``takibiapi.schema`` has the same one for the input it reads with Python's ``json``.
+pub const MAX_DEPTH: usize = 200;
+
 #[derive(Debug)]
 pub enum Fail {
     Malformed(usize),
+    TooDeep,
     Unsupported,
     Py(PyErr),
 }
@@ -51,6 +57,7 @@ impl Num<'_> {
 pub struct Parser<'a> {
     b: &'a [u8],
     pub i: usize,
+    depth: usize, // the arrays and objects open at the cursor
 }
 
 impl<'a> Parser<'a> {
@@ -59,7 +66,7 @@ impl<'a> Parser<'a> {
         if b.starts_with(&[0xEF, 0xBB, 0xBF]) || b.iter().take(4).any(|&c| c == 0) {
             return Err(Fail::Unsupported);
         }
-        Ok(Parser { b, i: 0 })
+        Ok(Parser { b, i: 0, depth: 0 })
     }
 
     pub fn malformed<T>(&self) -> JResult<T> {
@@ -261,11 +268,27 @@ impl<'a> Parser<'a> {
         Ok(v)
     }
 
+    /// Past the bracket that opens an array or object.
+    fn open(&mut self) -> JResult<()> {
+        if self.depth == MAX_DEPTH {
+            return Err(Fail::TooDeep);
+        }
+        self.depth += 1;
+        self.i += 1;
+        Ok(())
+    }
+
+    /// Past the bracket that closes it.
+    fn close(&mut self) {
+        self.depth -= 1;
+        self.i += 1;
+    }
+
     /// Calls ``each`` for every element of the array at the cursor (already peeked as ``[``).
     pub fn array(&mut self, mut each: impl FnMut(&mut Self, usize) -> JResult<()>) -> JResult<()> {
-        self.i += 1;
+        self.open()?;
         if self.peek()? == b']' {
-            self.i += 1;
+            self.close();
             return Ok(());
         }
         let mut n = 0;
@@ -275,7 +298,7 @@ impl<'a> Parser<'a> {
             match self.peek()? {
                 b',' => self.i += 1,
                 b']' => {
-                    self.i += 1;
+                    self.close();
                     return Ok(());
                 }
                 _ => return self.malformed(),
@@ -286,9 +309,9 @@ impl<'a> Parser<'a> {
     /// Calls ``each`` with every key of the object at the cursor (already peeked as ``{``); it
     /// must read the value.
     pub fn object(&mut self, mut each: impl FnMut(&mut Self, Cow<'a, str>) -> JResult<()>) -> JResult<()> {
-        self.i += 1;
+        self.open()?;
         if self.peek()? == b'}' {
-            self.i += 1;
+            self.close();
             return Ok(());
         }
         loop {
@@ -301,7 +324,7 @@ impl<'a> Parser<'a> {
             match self.peek()? {
                 b',' => self.i += 1,
                 b'}' => {
-                    self.i += 1;
+                    self.close();
                     return Ok(());
                 }
                 _ => return self.malformed(),

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import builtins
 import sys
 from dataclasses import dataclass
 from typing import Annotated, Any, ClassVar, Literal, NotRequired, TypedDict
@@ -231,6 +232,13 @@ def test_malformed_json_and_wrong_content_type() -> None:
     res = run(app, "/todos", method="POST", body="{", headers={**HEADERS, "content-type": "application/json"})
     assert (res.status, res.headers["content-type"]) == (400, "application/problem+json")
     assert run(app, "/todos", method="POST", body="x", headers={**HEADERS, "content-type": "text/plain"}).status == 415
+
+
+def test_a_body_nested_too_deep_is_malformed() -> None:
+    app = make_app()
+    for body in ("[" * 100_000, '{"title": "a", "x": ' + "[" * 100_000):
+        res = run(app, "/todos", method="POST", body=body, headers={**HEADERS, "content-type": "application/json"})
+        assert (res.status, res.headers["content-type"]) == (400, "application/problem+json")
 
 
 def test_no_content() -> None:
@@ -568,6 +576,124 @@ def test_mounted_middleware_is_prefixed() -> None:
     run(app, "/v1/todos/1")
     run(app, "/todos")
     assert seen == ["/v1/todos/1"]
+
+
+class getBareRoute(createRoute({"method": "get", "path": "bare", "responses": {200: {"description": "ok"}}})):
+    pass
+
+
+def getBareRouteHandler(c: Context[getBareRoute]):
+    return c.text("bare")
+
+
+async def locked(c: Context[Any], next: Next):
+    return c.text("locked", 401)
+
+
+@pytest.mark.parametrize(
+    ("prefix", "paths"),
+    [
+        ("/todos", ["/todos", "/todos/", "/todos/1", "//todos", "//todos/1", "/todos//1", "///todos///1///"]),
+        ("/todos/", ["/todos", "//todos/1"]),
+        ("todos", ["/todos", "/todos/1", "//todos/1"]),
+        ("//todos//{todoId}", ["/todos/1", "//todos//1"]),
+        ("/{anything}", ["/todos", "/todos/1", "//echo"]),
+        ("/", ["/todos", "//echo", "/", "/nothing/here"]),
+    ],
+)
+def test_a_prefix_covers_every_path_the_router_finds_under_it(prefix: str, paths: list[str]) -> None:
+    app = with_routes(TakibiAPI()).use(locked, prefix=prefix)
+    assert {path: run(app, path).status for path in paths} == dict.fromkeys(paths, 401)
+
+
+def test_a_prefix_covers_whole_segments_only() -> None:
+    app = with_routes(TakibiAPI())
+    for prefix in ("/todo", "/todos/2", "/todos/{todoId}/items", "/todos/1.", "/x/todos", "/{todos"):
+        app.use(locked, prefix=prefix)
+    assert [run(app, path).status for path in ("/todos", "/todos/1", "/todos/12")] == [200, 200, 404]
+
+
+@pytest.mark.parametrize("prefix", ["/v1", "v1", "/v1/", "//v1", "/orgs/{orgId}", "orgs/{orgId}/"])
+def test_a_mounted_app_keeps_its_middleware_and_handlers(prefix: str) -> None:
+    def org(c: Context[Any]) -> str:
+        return c.req.param().get("orgId", "")
+
+    at = "/v1" if "v1" in prefix else "/orgs/7"
+    v1 = with_routes(TakibiAPI()).use(locked, prefix="/todos").openapi(getFailRoute, getFailRouteHandler)
+    v1.onError(lambda c: c.text(f"v1 {org(c)}", 503)).notFound(lambda c: c.text("v1", 404))
+    for app in (TakibiAPI().route(prefix, v1), TakibiAPI().route("", TakibiAPI().route(prefix, v1))):
+        for path in (f"{at}/todos", f"{at}/todos/1", f"/{at}//todos/1"):
+            assert run(app, path).status == 401, path
+        for path in (f"{at}/fail", f"/{at}//fail"):
+            assert run(app, path).text() == ("v1 7" if "orgs" in prefix else "v1 "), path
+        for path in (at, f"{at}/none", f"/{at}//none"):
+            assert run(app, path).text() == "v1", path
+        for path in ("/", "/none", "/orgs", "/v12/none", "/orgs7/none", f"/x{at}"):
+            assert run(app, path).json()["title"] == "Not Found", path
+        shown = "/orgs/{orgId}" if "orgs" in prefix else "/v1"
+        paths = app.getOpenAPIDocument({"openapi": "3.1.0", "info": {"title": "t", "version": "1"}})["paths"]
+        assert set(paths) == {f"{shown}/todos", f"{shown}/todos/{{todoId}}", f"{shown}/echo"}
+
+
+def test_a_route_without_a_leading_slash_is_mounted_under_the_prefix() -> None:
+    v1 = TakibiAPI().openapi(getBareRoute, getBareRouteHandler)
+    app = TakibiAPI().route("/v1", v1)
+    assert (run(v1, "/bare").text(), run(app, "/v1/bare").text(), run(app, "/v1bare").status) == ("bare", "bare", 404)
+    assert list(app.getOpenAPIDocument({"openapi": "3.1.0", "info": {"title": "t", "version": "1"}})["paths"]) == [
+        "/v1/bare"
+    ]
+    assert run(TakibiAPI().route("/v1", v1.use(locked)), "/v1/bare").status == 401
+
+
+def test_what_middleware_changes_is_for_one_request() -> None:
+    """Headers and responses that an app keeps for every request, as constants or in a cache."""
+    headers: dict[str, Any] = {"x-app": "1", "set-cookie": ["a=1"]}
+    kept = Response(b"kept", 404, {"x-app": "1"})
+    cache: list[Response] = []
+    users = iter(["alice", "bob"] * 4)
+
+    async def session(c: Context[Any], next: Next):
+        res = await next()
+        res.headers["x-user"] = next_user = builtins.next(users)
+        res.headers["vary"] = f"{res.headers.get('vary', '')}{next_user}"
+        return res
+
+    async def cached(c: Context[Any], next: Next):
+        if not cache:
+            cache.append(await next())
+        return cache[0]
+
+    async def refused(c: Context[Any], next: Next):
+        return kept
+
+    def answers(app: TakibiAPI) -> list[dict[str, Any]]:
+        return [dict(run(app, "/none").headers) for _ in range(2)]
+
+    for inner in (
+        TakibiAPI().use(session).notFound(lambda c: Response(b"none", 404, headers)),
+        TakibiAPI().use(session).notFound(lambda c: kept),
+        TakibiAPI().use(session).use(refused),
+        TakibiAPI().use(session).use(cached).notFound(lambda c: Response(b"none", 404, headers)),
+    ):
+        first, second = answers(inner)
+        assert (first["x-user"], first["vary"], second["x-user"], second["vary"]) == ("alice", "alice", "bob", "bob")
+    assert headers == {"x-app": "1", "set-cookie": ["a=1"]}
+    assert kept.headers == {"x-app": "1"}
+
+    async def around(c: Context[Any], next: FallbackNext) -> Response | None:
+        res = await next()
+        assert res is not None
+        res.headers["x-user"] = "carol"
+        return res
+
+    app = TakibiAPI().notFound(around, lambda c: kept)
+    assert run(app, "/none").headers == {"x-app": "1", "x-user": "carol"}
+    assert kept.headers == {"x-app": "1"}
+
+    res = Response(b"", 200, headers)  # built from them, and changed by the handler itself
+    res.headers["x-user"] = "dave"
+    res.headers["set-cookie"].append("b=2")  # type: ignore[union-attr]
+    assert headers == {"x-app": "1", "set-cookie": ["a=1"]}
 
 
 # -- defaultHook ------------------------------------------------------------------------------ #

@@ -315,25 +315,27 @@ impl Plan {
                     p.keyword()?;
                     return Ok(Some(py.None().into_bound(py)));
                 }
+                if let (true, [member]) = (*nullable, members.as_slice()) {
+                    return self.decode_json(py, member, p, cx); // T | None: T's own issues
+                }
                 let start = p.i;
-                for member in members {
-                    p.i = start;
-                    let mut attempt = cx.child();
-                    let out = self.decode_json(py, member, p, &mut attempt);
-                    let issues = cx.finish(attempt);
-                    if let Some(v) = out? {
-                        if issues.is_empty() {
-                            return Ok(Some(v));
-                        }
+                let place = (std::ptr::from_ref(node) as usize, start);
+                let known = cx.found.as_ref().and_then(|f| f.json.get(&place));
+                let value = if let Some((value, end)) = known {
+                    p.i = *end;
+                    value.as_ref().map(|v| v.bind(py).clone())
+                } else {
+                    let value = self.first_member_json(py, members, p, cx)?;
+                    if cx.nested {
+                        let kept = value.as_ref().map(|v| v.clone().unbind());
+                        cx.found.get_or_insert_default().json.insert(place, (kept, p.i));
                     }
+                    value
+                };
+                if value.is_none() {
+                    cx.fail("invalid_union", "Value does not match any of the allowed types");
                 }
-                p.i = start;
-                if *nullable && members.len() == 1 {
-                    return self.decode_json(py, &members[0], p, cx); // T | None: T's own issues
-                }
-                p.skip()?;
-                cx.fail("invalid_union", "Value does not match any of the allowed types");
-                Ok(None)
+                Ok(value)
             }
             Node::Literal {
                 values,
@@ -360,6 +362,31 @@ impl Plan {
             }
             Node::Ref(i) => self.decode_json_object(py, &self.defs[*i], p, cx),
         }
+    }
+
+    /// The value as the first member that matches reads it; None, past the value, when none does.
+    fn first_member_json<'py>(
+        &self,
+        py: Python<'py>,
+        members: &[Node],
+        p: &mut Parser<'_>,
+        cx: &mut Ctx,
+    ) -> JResult<Out<'py>> {
+        let start = p.i;
+        for member in members {
+            p.i = start;
+            let mut attempt = cx.member();
+            let out = self.decode_json(py, member, p, &mut attempt);
+            let issues = cx.finish(attempt);
+            if let Some(v) = out? {
+                if issues.is_empty() {
+                    return Ok(Some(v));
+                }
+            }
+        }
+        p.i = start;
+        p.skip()?;
+        Ok(None)
     }
 
     fn decode_json_object<'py>(
@@ -411,6 +438,27 @@ impl Plan {
     }
 
     // -- Python values ------------------------------------------------------------------------- //
+    /// The value as the first member that matches gives it, or None when none does.
+    fn first_member<'py>(
+        &self,
+        members: &[Node],
+        value: &Bound<'py, PyAny>,
+        coerce: bool,
+        cx: &mut Ctx,
+    ) -> PyResult<Out<'py>> {
+        for member in members {
+            let mut attempt = cx.member();
+            let out = self.decode(member, value, coerce, &mut attempt);
+            let issues = cx.finish(attempt);
+            if let Some(v) = out? {
+                if issues.is_empty() {
+                    return Ok(Some(v));
+                }
+            }
+        }
+        Ok(None)
+    }
+
     pub fn decode<'py>(
         &self,
         node: &Node,
@@ -549,21 +597,26 @@ impl Plan {
                 if *nullable && value.is_none() {
                     return Ok(Some(value.clone()));
                 }
-                for member in members {
-                    let mut attempt = cx.child();
-                    let out = self.decode(member, value, coerce, &mut attempt);
-                    let issues = cx.finish(attempt);
-                    if let Some(v) = out? {
-                        if issues.is_empty() {
-                            return Ok(Some(v));
-                        }
+                if let (true, [member]) = (*nullable, members.as_slice()) {
+                    return self.decode(member, value, coerce, cx); // T | None: T's own issues
+                }
+                let place = (std::ptr::from_ref(node) as usize, value.as_ptr() as usize);
+                let known = cx.found.as_ref().and_then(|f| f.python.get(&place));
+                let out = if let Some((out, _)) = known {
+                    out.as_ref().map(|v| v.bind(py).clone())
+                } else {
+                    let out = self.first_member(members, value, coerce, cx)?;
+                    if cx.nested {
+                        let kept = out.as_ref().map(|v| v.clone().unbind());
+                        let entry = (kept, value.clone().unbind());
+                        cx.found.get_or_insert_default().python.insert(place, entry);
                     }
+                    out
+                };
+                if out.is_none() {
+                    cx.fail("invalid_union", "Value does not match any of the allowed types");
                 }
-                if *nullable && members.len() == 1 {
-                    return self.decode(&members[0], value, coerce, cx);
-                }
-                cx.fail("invalid_union", "Value does not match any of the allowed types");
-                Ok(None)
+                Ok(out)
             }
             Node::Literal {
                 values,

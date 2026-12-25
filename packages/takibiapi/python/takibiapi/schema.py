@@ -34,6 +34,8 @@ _NONE = type(None)
 _FORMATS: dict[type, str] = {_dt.datetime: "date-time", _dt.date: "date", uuid.UUID: "uuid"}
 _PRIMITIVES: dict[type, str] = {str: "string", int: "integer", float: "number", bool: "boolean"}
 _ARRAYS = (list, tuple, set, frozenset)
+# How deep the arrays and objects of a JSON body may be nested: ``MAX_DEPTH`` in the Rust engine.
+MAX_DEPTH = 200
 # Text accepted for int / float parts (ASCII only, as JSON numbers; no "1_000", " 1", "nan").
 _INT = re.compile(r"[+-]?[0-9]+")
 _FLOAT = re.compile(r"[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?")
@@ -234,10 +236,16 @@ def decode(tp: Any, value: Any, *, coerce: bool = False) -> Any:
     return _Checker(coerce=coerce).run(tp, value)
 
 
+# What a union gave for a value: ``(id(union), id(value))`` -> whether a member matched, the result, and
+# the value itself, kept alive for its id.
+_Found = dict[tuple[int, int], tuple[bool, Any, Any]]
+
+
 class _Checker:
-    def __init__(self, *, coerce: bool) -> None:
+    def __init__(self, *, coerce: bool, found: _Found | None = None) -> None:
         self.coerce = coerce
         self.issues: list[dict[str, Any]] = []
+        self.found = found  # inside a member of a union: what the unions in it gave
 
     def run(self, tp: Any, value: Any) -> Any:
         out = self.check(tp, value, [])
@@ -280,7 +288,7 @@ class _Checker:
             return self._format(tp, value, path)
         origin = get_origin(tp)
         if _is_union(origin):
-            return self._union(get_args(tp), value, path)
+            return self._union(tp, value, path)
         if origin is Literal:
             return self._literal(get_args(tp), value, path)
         if _is_array(tp):
@@ -323,18 +331,35 @@ class _Checker:
         self.fail(path, "invalid_format", f"Expected {_FORMATS[tp]}")
         return value
 
-    def _union(self, args: tuple[Any, ...], value: Any, path: list[Any]) -> Any:
-        if value is None and (_NONE in args or None in args):
+    def _union(self, tp: Any, value: Any, path: list[Any]) -> Any:
+        args = get_args(tp)
+        members = [a for a in args if a is not _NONE and a is not None]
+        if value is None and len(members) < len(args):
             return None
-        for member in args:
-            attempt = _Checker(coerce=self.coerce)
+        if len(members) == 1:  # T | None: T's own issues
+            return self.check(members[0], value, path)
+        # A union reads its value once for each member. One inside a member of another union is read
+        # again with every member of that one, at every level of a recursive type: it keeps what it gave.
+        place = (id(tp), id(value))
+        known = None if self.found is None else self.found.get(place)
+        if known is None:
+            matched, out, _ = known = self._first_member(members, value, path)
+            if self.found is not None:
+                self.found[place] = known
+        else:
+            matched, out, _ = known
+        if not matched:
+            self.fail(path, "invalid_union", "Value does not match any of the allowed types")
+        return out
+
+    def _first_member(self, members: list[Any], value: Any, path: list[Any]) -> tuple[bool, Any, Any]:
+        found: _Found = {} if self.found is None else self.found
+        for member in members:
+            attempt = _Checker(coerce=self.coerce, found=found)
             out = attempt.check(member, value, path)
             if not attempt.issues:
-                return out
-        if len(args) == 2 and _NONE in args:  # T | None: report T's own issues
-            return self.check(next(a for a in args if a is not _NONE), value, path)
-        self.fail(path, "invalid_union", "Value does not match any of the allowed types")
-        return value
+                return True, out, value
+        return False, value, value
 
     def _literal(self, allowed: tuple[Any, ...], value: Any, path: list[Any]) -> Any:
         for option in allowed:
@@ -480,8 +505,8 @@ class Codec:
         return decode(self.type, value, coerce=coerce)
 
     def decode_json(self, data: bytes) -> Any:
-        """Parse and check a JSON body in one pass. Raises ``ValueError`` for malformed JSON and
-        :class:`ValidationError` for a body of the wrong type."""
+        """Parse and check a JSON body in one pass. Raises ``ValueError`` for malformed JSON (or JSON
+        nested too deep) and :class:`ValidationError` for a body of the wrong type."""
         if self._rust is not None:
             result = self._rust.decode_json(data)
             if result is not None:  # None: input Rust leaves to Python (e.g. lone surrogates)
@@ -489,7 +514,7 @@ class Codec:
                 if ok:
                     return out
                 raise ValidationError(out)
-        return self.decode(json.loads(data))
+        return self.decode(_py_loads(data))
 
 
 # -- JSON and query strings ---------------------------------------------------------------------- #
@@ -557,12 +582,29 @@ def _utf8(text: str, value: Any, default: Callable[[Any], Any]) -> bytes:
 
 
 def loads(data: bytes) -> Any:
-    """``json.loads``; raises ``ValueError`` for malformed JSON."""
+    """``json.loads``; raises ``ValueError`` for malformed JSON, and for arrays and objects nested more
+    than ``MAX_DEPTH`` deep."""
     if _core is not None:
         out = _core.loads(data)
         if out is not None:
             return out[0]
-    return json.loads(data)
+    return _py_loads(data)
+
+
+def _py_loads(data: bytes) -> Any:
+    """:func:`loads` with Python's ``json``: without the Rust engine, and for what that leaves to Python."""
+    too_deep = f"JSON nested more than {MAX_DEPTH} levels deep"
+    try:
+        value = json.loads(data)
+    except RecursionError:
+        raise ValueError(too_deep) from None
+    depth, level = 0, [value]
+    while level := [v for v in level if isinstance(v, (dict, list))]:
+        depth += 1
+        if depth > MAX_DEPTH:
+            raise ValueError(too_deep)
+        level = [item for v in level for item in (v.values() if isinstance(v, dict) else v)]
+    return value
 
 
 def parse_query(qs: bytes) -> dict[str, list[str]]:

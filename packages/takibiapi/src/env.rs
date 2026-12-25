@@ -1,6 +1,7 @@
 //! Issues (``{"path", "code", "message"}`` dicts, as the Python engine reports them) and the Python
 //! objects the engine needs (``datetime``, ``UUID``, ``Enum``, ...), imported once.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use pyo3::prelude::*;
@@ -20,11 +21,26 @@ pub struct Issue {
     pub message: String,
 }
 
+/// Where in the input a union was checked: the union, and the position in the JSON bytes or the
+/// address of the Python value.
+type Place = (usize, usize);
+
+/// What the unions inside the members of another union gave: the value, or None where no member
+/// matches. A union reads its value once for each member, so without this a union inside a union is
+/// read twice as often at every level of a recursive type.
+#[derive(Debug, Default)]
+pub struct Found {
+    pub json: HashMap<Place, (Option<Py<PyAny>>, usize)>, // and the position after the value
+    pub python: HashMap<Place, (Option<Py<PyAny>>, Py<PyAny>)>, // and the value, kept alive for its address
+}
+
 /// The current path and the issues found so far.
 #[derive(Debug, Default)]
 pub struct Ctx {
     pub path: Vec<Seg>,
     pub issues: Vec<Issue>,
+    pub nested: bool, // inside a member of a union
+    pub found: Option<Box<Found>>,
 }
 
 impl Ctx {
@@ -46,11 +62,23 @@ impl Ctx {
         Ctx {
             path: std::mem::take(&mut self.path),
             issues: Vec::new(),
+            nested: self.nested,
+            found: self.found.take(),
+        }
+    }
+
+    /// A context for a member of a union.
+    pub fn member(&mut self) -> Ctx {
+        Ctx {
+            nested: true,
+            ..self.child()
         }
     }
 
     pub fn finish(&mut self, child: Ctx) -> Vec<Issue> {
         self.path = child.path;
+        // Outside of any union, nothing reads what was found again.
+        self.found = if self.nested { child.found } else { None };
         child.issues
     }
 

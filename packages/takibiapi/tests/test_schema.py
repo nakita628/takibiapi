@@ -1,17 +1,18 @@
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import enum
 import json
 import sys
 import uuid
 from dataclasses import dataclass, field
-from typing import Annotated, Any, Literal, NotRequired, TypedDict
+from typing import Annotated, Any, ClassVar, Literal, NotRequired, TypedDict
 
 import pytest
 
 from takibiapi import schema
-from takibiapi.schema import Codec, SchemaBuilder, ValidationError
+from takibiapi.schema import MAX_DEPTH, Codec, SchemaBuilder, ValidationError
 
 
 class Color(enum.Enum):
@@ -48,6 +49,48 @@ class Node:
 class TreeDict(TypedDict):
     value: int
     children: list[TreeDict]
+
+
+@dataclass
+class Counted:
+    """Counts how often it is read: ``__post_init__`` runs for every instance."""
+
+    value: int
+    seen: ClassVar[int] = 0
+
+    def __post_init__(self) -> None:
+        Counted.seen += 1
+
+
+@dataclass
+class Comment:
+    text: str
+    author: Counted | None = None
+    reply: Comment | None = None
+
+
+@dataclass
+class Leaf:
+    of: Counted
+    kind: Literal["leaf"]
+
+
+@dataclass
+class Negate:
+    of: Leaf | Negate | Double | Group
+    kind: Literal["negate"]
+
+
+@dataclass
+class Double:  # only its kind tells it from Negate
+    of: Leaf | Negate | Double | Group
+    kind: Literal["double"]
+
+
+@dataclass
+class Group:
+    of: list[Leaf | Negate | Double | Group]
+    kind: Literal["group"]
 
 
 class WithDate(TypedDict):
@@ -241,6 +284,59 @@ class TestTypeChecking:
         assert decode(uuid.UUID, "12345678-1234-5678-1234-567812345678") == uuid.UUID(
             int=0x12345678123456781234567812345678
         )
+
+    @pytest.mark.parametrize("read", ["json", "python"])
+    def test_every_level_of_a_recursive_type_is_read_once(self, read: str) -> None:
+        """Not once for every way to get to it: that is twice as often at every level, and does not end."""
+
+        def times(tp: Any, value: Any) -> int:
+            Counted.seen = 0
+            with contextlib.suppress(ValidationError):
+                Codec(tp).decode_json(json.dumps(value).encode()) if read == "json" else Codec(tp).decode(value)
+            return Counted.seen
+
+        reply: Any = {"text": 1, "author": {"value": 1}}  # the text is wrong
+        expression: Any = {"of": {"value": 1}, "kind": "leaf"}  # the kind comes last, when the rest has been read
+        for i in range(16):
+            reply = {"text": "a", "reply": reply}
+            expression = {"of": expression, "kind": "double" if i % 3 else "negate"}
+        assert times(Comment, reply) == 1
+        assert 1 <= times(Leaf | Negate | Double | Group, expression) < 10
+
+    def test_unions_inside_unions(self) -> None:
+        def leaf(value: Any) -> Any:
+            return {"of": {"value": value}, "kind": "leaf"}
+
+        def around(*values: Any) -> Any:  # the same union of the same type reads each of them
+            return {"of": {"of": list(values), "kind": "group"}, "kind": "negate"}
+
+        tp = Leaf | Negate | Double | Group
+        inner = Group([Leaf(Counted(1), "leaf"), Leaf(Counted(2), "leaf")], "group")
+        assert decode(tp, around(leaf(1), leaf(2))) == Negate(inner, "negate")
+        assert decode(tp, around(around(leaf(1), leaf(2)))) == Negate(
+            Group([Negate(inner, "negate")], "group"), "negate"
+        )
+        for wrong in (around(leaf(1), leaf("2")), around(leaf("1"), leaf(2)), around(leaf(1), leaf("1"), leaf(1))):
+            assert issues(tp, wrong) == [("", "invalid_union")]
+            assert issues(list[tp], [leaf(1), wrong]) == [("1", "invalid_union")]
+        assert issues(Comment, {"text": "a", "reply": {"text": "b", "reply": {"text": 1}}}) == [
+            ("reply.reply.text", "invalid_type")
+        ]
+
+    def test_nesting_is_limited(self) -> None:
+        def body(depth: int, leaf: str = '{"text":"a"}') -> bytes:
+            return ('{"text":"a","reply":' * depth + leaf + "}" * depth).encode()
+
+        codec = Codec(Comment)
+        assert codec.decode_json(body(MAX_DEPTH - 1)).text == "a"  # the innermost object is a level too
+        for data in (
+            body(MAX_DEPTH),
+            body(100_000),
+            b'{"text":"a","unknown":' + b"[" * 100_000 + b"]" * 100_000 + b"}",
+            body(MAX_DEPTH, '{"text":"a","unknown":NaN}'),  # read by Python's json
+        ):
+            with pytest.raises(ValueError, match="nested more than 200 levels"):
+                codec.decode_json(data)
 
     def test_optional_and_union(self) -> None:
         assert decode(int | None, None) is None

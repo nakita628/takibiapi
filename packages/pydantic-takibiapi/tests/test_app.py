@@ -208,10 +208,9 @@ def test_headers_use_aliases() -> None:
 
 def test_malformed_and_unsupported_bodies() -> None:
     app = make_app()
-    assert (
-        run(app, "/todos", method="POST", body="{", headers={**HEADERS, "content-type": "application/json"}).status
-        == 400
-    )
+    for body in ("{", "[" * 100_000):  # nested too deep to be read
+        res = run(app, "/todos", method="POST", body=body, headers={**HEADERS, "content-type": "application/json"})
+        assert (res.status, res.headers["content-type"]) == (400, "application/problem+json")
     assert run(app, "/todos", method="POST", body="x", headers={**HEADERS, "content-type": "text/plain"}).status == 415
 
 
