@@ -1,5 +1,11 @@
 # takibi-swagger-ui
 
+## 0.1.3
+
+### Patch Changes
+
+- Allow takibiapi 0.3
+
 ## 0.1.2
 
 ### Patch Changes

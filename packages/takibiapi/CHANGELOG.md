@@ -1,5 +1,17 @@
 # takibiapi
 
+## 0.3.0
+
+### Minor Changes
+
+- `TakibiAPI(defaultHook=...)`: the app's own response to a request that does not match its schemas, as in `@hono/zod-openapi`. `defaultHookResponses` describes it in the OpenAPI document, in place of the built-in 422. Exports `Hook` and `ValidationResult`
+- `serveStatic` (`takibiapi.serve_static`): serve the files under a root, as Hono's does, so that one server answers for an API and its built frontend
+
+### Patch Changes
+
+- On RSGI, the response to `HEAD` has the `content-length` that `GET` sends, as on ASGI
+- A value that `c.json` cannot write raises a `TypeError` that names its type, no longer "Circular reference detected"
+
 ## 0.2.0
 
 ### Minor Changes
