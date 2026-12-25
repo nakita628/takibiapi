@@ -1,5 +1,14 @@
 # takibiapi
 
+## 0.3.2
+
+### Patch Changes
+
+- **Security**: JSON nested more than 200 levels deep is answered with 400 Bad Request, as pydantic-takibiapi's request checks do already. This package, zopy-takibiapi and `c.req.json()` had no limit
+- **Security**: what middleware sets in `res.headers` is for one request. A dict of headers given to `Response`, or a response that a handler or a cache returns for several requests, kept it for the next ones
+- **Security**: middleware with a `prefix`, the middleware of a mounted app, and `onError` / `notFound` handlers with a `prefix` run for every path that the router finds under it. They were skipped where a path had an empty segment (`//admin`), where the prefix had no leading slash, and where it had a parameter: `app.route("/orgs/{orgId}", orgs)` never ran the middleware of `orgs`
+- **Security**: the time it takes to check a value of a recursive type (`reply: Comment | None`, or a union that contains itself) grows with the size of the value. It doubled with every level
+
 ## 0.3.1
 
 ### Patch Changes
