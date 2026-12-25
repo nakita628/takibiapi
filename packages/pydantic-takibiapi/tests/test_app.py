@@ -9,7 +9,7 @@ import pytest
 from pydantic import BaseModel, ConfigDict, Field, computed_field
 
 import takibiapi
-from pydantic_takibiapi import Context, Model, ResponseValidationError, TakibiAPI, createRoute
+from pydantic_takibiapi import Context, Model, ResponseValidationError, TakibiAPI, ValidationResult, createRoute
 
 
 class Todo(Model):
@@ -460,6 +460,42 @@ def test_dicts_are_checked_like_instances() -> None:
         assert (res.status, res.json()) == expected, case
     for case in ("misspelled", "bad-problem", "bad-default"):
         assert run(app, f"/plain/{case}").json()["title"] == "Internal Server Error", case
+
+
+class ApiError(Model):
+    code: str
+    fields: dict[str, str]
+
+
+def api_error(result: ValidationResult, c: Context[Any]):
+    if c.req.header("x-broken"):
+        return c.json({"code": 1}, 400)  # not the declared ApiError
+    fields = {".".join(map(str, issue["path"])): issue["code"] for issue in result.issues}
+    return c.json(ApiError(code=f"invalid_{result.target}", fields=fields), 400)
+
+
+def test_default_hook() -> None:
+    def hooked() -> TakibiAPI:
+        return TakibiAPI(
+            defaultHook=api_error,
+            defaultHookResponses={
+                400: {"description": "Invalid request", "content": {"application/json": {"schema": ApiError}}}
+            },
+        )
+
+    app = hooked().openapi(getTodoRoute, getTodoRouteHandler).openapi(postTodosRoute, postTodosRouteHandler)
+    app.route("/v1", TakibiAPI().openapi(getTodoRoute, getTodoRouteHandler))  # no hook of its own: this one answers
+    for path in ("/todos/0", "/v1/todos/0"):
+        res = run(app, path)
+        assert (res.status, res.json()) == (400, {"code": "invalid_param", "fields": {"todoId": "greater_than_equal"}})
+        assert run(app, path, headers={"x-broken": "1"}).status == 500  # checked against the declared response
+    res = run(app, "/todos", method="POST", json={"title": ""}, headers=HEADERS)
+    assert (res.status, res.json()) == (400, {"code": "invalid_json", "fields": {"title": "string_too_short"}})
+    doc = app.getOpenAPIDocument({"openapi": "3.1.0", "info": {"title": "t", "version": "1"}})
+    for path in ("/todos/{todoId}", "/v1/todos/{todoId}"):
+        responses = doc["paths"][path]["get"]["responses"]
+        assert set(responses) == {"200", "400", "404"}
+        assert responses["400"]["content"]["application/json"]["schema"] == {"$ref": "#/components/schemas/ApiError"}
 
 
 def test_input_and_output_schemas() -> None:

@@ -1,6 +1,7 @@
 """The RFC 9457 Problem Details body takibi answers with when a request part has the wrong type.
 
-Operations that check a request document this 422 response automatically unless they declare 422.
+Operations that check a request document this 422 response automatically, unless they declare 422 or
+the app answers with its own ``defaultHook``.
 """
 
 from __future__ import annotations

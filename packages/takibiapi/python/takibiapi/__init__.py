@@ -9,7 +9,17 @@ serves the OpenAPI document. Request parts are checked against their types only 
 ``c.req.valid(...)``; ``Annotated`` keywords are documentation and responses are not checked.
 """
 
-from takibiapi.app import Fallback, FallbackHandler, FallbackMiddleware, FallbackNext, Middleware, Next, TakibiAPI
+from takibiapi.app import (
+    Fallback,
+    FallbackHandler,
+    FallbackMiddleware,
+    FallbackNext,
+    Hook,
+    Middleware,
+    Next,
+    TakibiAPI,
+    ValidationResult,
+)
 from takibiapi.context import Context, Request, Response, ResponseValidationError, TypedResponse, problem
 from takibiapi.openapi import OpenAPIConfig
 from takibiapi.problems import ValidationProblem
@@ -22,6 +32,7 @@ __all__ = [
     "FallbackHandler",
     "FallbackMiddleware",
     "FallbackNext",
+    "Hook",
     "Middleware",
     "Next",
     "OpenAPIConfig",
@@ -37,6 +48,7 @@ __all__ = [
     "TypedResponse",
     "ValidationError",
     "ValidationProblem",
+    "ValidationResult",
     "createRoute",
     "problem",
 ]

@@ -50,7 +50,7 @@ Every model, nested ones included, must be strict: subclass `Model` (a `BaseMode
 
 ## Checks
 
-- **Requests**: `c.req.valid(...)` gives a checked model instance. Path, query, header and cookie text is converted (`"7"` → `7`); JSON bodies are strict (`"1"` is not an `int`) and reject unknown keys. A failure gets **422** with pydantic's error types as `code`.
+- **Requests**: `c.req.valid(...)` gives a checked model instance. Path, query, header and cookie text is converted (`"7"` → `7`); JSON bodies are strict (`"1"` is not an `int`) and reject unknown keys. A failure gets **422** with pydantic's error types as `code`, or what your [`defaultHook`](../takibiapi#validation-errors) answers.
 - **Responses**: `c.json(value, status)` checks `value` against the model declared for that status, or for `"default"`. A mismatch raises `ResponseValidationError` and answers **500** (details in the log, not in the response).
 
 ```python

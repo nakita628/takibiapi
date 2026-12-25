@@ -12,6 +12,7 @@ from zopy import z
 
 from takibiapi import (
     Context,
+    Hook,
     Middleware,
     Next,
     OpenAPIConfig,
@@ -25,6 +26,7 @@ from takibiapi import (
     StatusCode,
     TypedResponse,
     ValidationError,
+    ValidationResult,
     problem,
 )
 from takibiapi.route import createCheckedRoute as createRoute
@@ -35,6 +37,7 @@ from zopy_takibiapi.schemas import ZopySchemas
 
 __all__ = [
     "Context",
+    "Hook",
     "Middleware",
     "Next",
     "OpenAPIConfig",
@@ -52,6 +55,7 @@ __all__ = [
     "ValidationError",
     "ValidationErrorItem",
     "ValidationProblem",
+    "ValidationResult",
     "ZopySchemas",
     "createRoute",
     "problem",
