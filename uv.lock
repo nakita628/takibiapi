@@ -215,7 +215,7 @@ wheels = [
 
 [[package]]
 name = "pydantic-takibiapi"
-version = "0.5.0"
+version = "0.5.1"
 source = { editable = "packages/pydantic-takibiapi" }
 dependencies = [
     { name = "pydantic" },
@@ -328,7 +328,7 @@ requires-dist = [{ name = "takibiapi", editable = "packages/takibiapi" }]
 
 [[package]]
 name = "takibiapi"
-version = "0.4.0"
+version = "0.4.1"
 source = { editable = "packages/takibiapi" }
 
 [[package]]
@@ -437,7 +437,7 @@ wheels = [
 
 [[package]]
 name = "zopy-takibiapi"
-version = "0.5.0"
+version = "0.5.1"
 source = { editable = "packages/zopy-takibiapi" }
 dependencies = [
     { name = "takibiapi" },
