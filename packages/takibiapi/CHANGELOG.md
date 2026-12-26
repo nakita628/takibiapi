@@ -1,5 +1,26 @@
 # takibiapi
 
+## 0.4.0
+
+### Minor Changes
+
+- Headers and cookies set with `c.header`, `setCookie` or `deleteCookie` are on every answer: also on `problem(...)`, a `Response` of your own, and the built-in 404, 405, 422 and 500
+- `c.req.valid("cookie")` and `c.req.cookie()` decode cookies as `getCookie` does, and take the first of two with the same name. A request header that comes several times has all its values (`c.req.header`), where only the last one was kept: over HTTP/2 that lost cookies
+- The case of a name does not matter in `res.headers`, whose names are in lower case. `Cache-Control` set by a middleware was sent next to the `cache-control` of the handler
+- A middleware may leave out the `return`, as in Hono: the answer is then what `next()` gave. One that neither answers nor calls `next()`, and a response header that cannot be sent (characters outside Latin-1, a line break), go to `onError` with a message that names them
+- `c.req.valid("json")` is `None` when a body without `"required": True` is not sent, where it answered 500. The type checker says so too (`NewTodo | None`): add `"required": True` where the body has to be there. An optional body with a content type that the route does not declare is a 415, as a required one is, and other declared content types (`image/png`) go to the handler
+- When a client leaves in the middle of a body, reading it raises `ClientDisconnectedError` and the handler stops. It got the part that had arrived, as if that were all
+- Paths and prefixes that the router does not support are a `ValueError`: `/api/*` (write `/api` as a prefix), `/orgs/:orgId` (write `/orgs/{orgId}`), `/files/{name}.json`, `/todos/{id:[0-9]+}`. They were accepted and never matched, so a middleware with such a prefix never ran
+
+### Patch Changes
+
+- `app.request` decodes the path, as servers do
+- NaN and infinity are written as `null`, 204 and 304 have no `content-length: 0`, a `content-length` of your own is not sent twice, and `Allow` names `HEAD` with `GET`
+- Requests that were answered with 500 are a 4xx: malformed JSON read in a middleware, numbers too long for `int` or `float`, and values that a dataclass refuses with a `ValueError` in `__post_init__` (422, with its message). `c.req.text()` replaces what is not UTF-8, and `getSignedCookie` gives `False` for a signature outside ASCII
+- A content type is JSON when it is `application/json` or ends in `+json`, in any case: `Application/JSON` was a 415, and `application/jsonlines` was read as JSON
+- An enum that may be `null` lists `null` in the OpenAPI document: without it, `nullable` does not allow it
+- `TypedDict` keys are required as the class that declares them says, inherited ones too, and `NotRequired` counts inside `Annotated`
+
 ## 0.3.2
 
 ### Patch Changes

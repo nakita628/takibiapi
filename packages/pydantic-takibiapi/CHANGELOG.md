@@ -1,5 +1,15 @@
 # pydantic-takibiapi
 
+## 0.5.0
+
+### Minor Changes
+
+- Require takibiapi 0.4.0
+
+### Patch Changes
+
+- An enum that may be `null` lists `null` in the OpenAPI document: without it, `nullable` does not allow it
+
 ## 0.4.0
 
 ### Minor Changes
