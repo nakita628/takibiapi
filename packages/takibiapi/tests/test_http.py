@@ -468,3 +468,39 @@ def test_a_path_without_a_leading_slash_is_documented_with_one() -> None:
 def test_app_request_decodes_the_path_as_servers_do() -> None:
     app = app_for(lambda c: c.text(c.req.param("tag")), path="/tags/{tag}")
     assert [run(app, f"/tags/{t}").text() for t in ("a%20b", "%E6%9C%A8", "a b")] == ["a b", "木", "a b"]
+
+
+# -- many errors ------------------------------------------------------------------------------------------------- #
+class Items(TypedDict, total=False):
+    items: list[int]
+    options: list[TodoId]
+    unions: list[int | bool | None]
+    by_key: dict[str, list[int]]
+
+
+@pytest.mark.parametrize(
+    ("body", "path"),
+    [
+        (b'{"items": [' + b",".join([b'"x"'] * 5000) + b"]}", "items.99"),
+        (b'{"options": [' + b",".join([b'{"id": "x"}'] * 5000) + b"]}", "options.99.id"),
+        # The issues inside the members of a union are not listed, and do not count.
+        (b'{"unions": [' + b",".join([b"true"] * 5000 + [b'"x"'] * 5000) + b"]}", "unions.5099"),
+        (
+            b'{"by_key": {"' + b"k" * 100_000 + b'": [' + b",".join([b'"x"'] * 5000) + b"]}}",
+            "by_key." + "k" * 993 + "…",
+        ),
+    ],
+)
+def test_the_first_hundred_errors_are_listed(body: bytes, path: str) -> None:
+    app = app_for(show_body, "POST", body={"required": True, "content": {"application/json": {"schema": Items}}})
+    res = run(app, method="POST", body=body, headers={"content-type": "application/json"})
+    problem_ = res.json()
+    assert (res.status, len(problem_["errors"]), problem_["errors"][-1]["path"]) == (422, 100, path)
+    assert problem_["detail"] == "The request body is invalid. Only the first 100 errors are listed."
+    assert len(res.body) < 150_000
+
+
+def test_a_hundred_errors_are_all_of_them() -> None:
+    app = app_for(show_body, "POST", body={"required": True, "content": {"application/json": {"schema": Items}}})
+    problem_ = run(app, method="POST", json={"items": ["x"] * 100}).json()
+    assert (len(problem_["errors"]), problem_["detail"]) == (100, "The request body is invalid.")

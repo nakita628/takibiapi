@@ -22,6 +22,7 @@ from pydantic.fields import FieldInfo
 from pydantic.json_schema import JsonSchemaMode
 
 from takibiapi import ValidationError
+from takibiapi.schema import MAX_ISSUES
 
 from .model import ValidationProblem
 
@@ -29,7 +30,8 @@ REF_TEMPLATE = "#/components/schemas/{model}"
 
 
 def _issues(exc: pydantic.ValidationError) -> list[dict[str, Any]]:
-    return [{"path": list(e["loc"]), "code": e["type"], "message": e["msg"]} for e in exc.errors(include_url=False)]
+    errors = exc.errors(include_url=False, include_context=False, include_input=False)
+    return [{"path": list(e["loc"]), "code": e["type"], "message": e["msg"]} for e in errors[:MAX_ISSUES]]
 
 
 def _strict_error(tp: Any) -> str | None:
@@ -118,10 +120,10 @@ class _Checker:
         try:
             return self._adapter.validate_json(data)
         except pydantic.ValidationError as exc:
-            errors = exc.errors(include_url=False)
-            if errors and errors[0]["type"] == "json_invalid":
-                raise ValueError(errors[0]["msg"]) from None
-            raise ValidationError(_issues(exc)) from None
+            issues = _issues(exc)
+            if issues[0]["code"] == "json_invalid":
+                raise ValueError(issues[0]["message"]) from None
+            raise ValidationError(issues) from None
 
 
 class _Encoder:
