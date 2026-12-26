@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import sys
+from typing import Literal
 
 import pytest
 
-from pydantic_takibiapi.schemas import to_openapi30
+from pydantic_takibiapi.schemas import PydanticSchemas, to_openapi30
 
 
 def test_nullable() -> None:
@@ -46,3 +47,11 @@ def test_nested() -> None:
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, *sys.argv[1:]]))
+
+
+def test_an_enum_that_may_be_null_lists_null_in_openapi_30() -> None:
+    for tp in (Literal["open", "done"] | None, Literal["open"] | None):
+        builder = PydanticSchemas().builder(openapi31=False)
+        out = builder.of(tp)
+        assert builder.components == {}
+        assert (out["enum"][-1], out["nullable"]) == (None, True)

@@ -22,6 +22,7 @@ from typing import (
     Never,
     NotRequired,
     Protocol,
+    Required,
     TypedDict,
     TypeVar,
     overload,
@@ -78,9 +79,21 @@ class MediaType(TypedDict, Generic[J], total=False):
 
 
 class RequestBody(TypedDict, Generic[J], total=False):
+    """A body that may be left out: ``c.req.valid("json")`` is ``None`` then."""
+
     content: Mapping[str, MediaType[J]]
     description: str
     required: bool
+
+
+class RequiredRequestBody(TypedDict, Generic[J], total=False):
+    content: Mapping[str, MediaType[J]]
+    description: str
+    required: Required[Literal[True]]
+
+
+# One of the two above.
+B = TypeVar("B")
 
 
 class RequestConfig(TypedDict, Generic[P, Q, J, H], total=False):
@@ -157,13 +170,13 @@ class _RouteH(_OperationConfig[R, K], Generic[H, R, K]):
     request: _RequestH[H]
 
 
-class _RequestB(TypedDict, Generic[J]):
-    body: RequestBody[J]
+class _RequestB(TypedDict, Generic[B]):
+    body: B
     cookies: NotRequired[type]
 
 
-class _RouteB(_OperationConfig[R, K], Generic[J, R, K]):
-    request: _RequestB[J]
+class _RouteB(_OperationConfig[R, K], Generic[B, R, K]):
+    request: _RequestB[B]
 
 
 class _RequestPQ(TypedDict, Generic[P, Q]):
@@ -186,14 +199,14 @@ class _RoutePH(_OperationConfig[R, K], Generic[P, H, R, K]):
     request: _RequestPH[P, H]
 
 
-class _RequestPB(TypedDict, Generic[P, J]):
+class _RequestPB(TypedDict, Generic[P, B]):
     params: type[P]
-    body: RequestBody[J]
+    body: B
     cookies: NotRequired[type]
 
 
-class _RoutePB(_OperationConfig[R, K], Generic[P, J, R, K]):
-    request: _RequestPB[P, J]
+class _RoutePB(_OperationConfig[R, K], Generic[P, B, R, K]):
+    request: _RequestPB[P, B]
 
 
 class _RequestQH(TypedDict, Generic[Q, H]):
@@ -206,24 +219,24 @@ class _RouteQH(_OperationConfig[R, K], Generic[Q, H, R, K]):
     request: _RequestQH[Q, H]
 
 
-class _RequestQB(TypedDict, Generic[Q, J]):
+class _RequestQB(TypedDict, Generic[Q, B]):
     query: type[Q]
-    body: RequestBody[J]
+    body: B
     cookies: NotRequired[type]
 
 
-class _RouteQB(_OperationConfig[R, K], Generic[Q, J, R, K]):
-    request: _RequestQB[Q, J]
+class _RouteQB(_OperationConfig[R, K], Generic[Q, B, R, K]):
+    request: _RequestQB[Q, B]
 
 
-class _RequestHB(TypedDict, Generic[J, H]):
+class _RequestHB(TypedDict, Generic[B, H]):
     headers: type[H]
-    body: RequestBody[J]
+    body: B
     cookies: NotRequired[type]
 
 
-class _RouteHB(_OperationConfig[R, K], Generic[J, H, R, K]):
-    request: _RequestHB[J, H]
+class _RouteHB(_OperationConfig[R, K], Generic[B, H, R, K]):
+    request: _RequestHB[B, H]
 
 
 class _RequestPQH(TypedDict, Generic[P, Q, H]):
@@ -237,49 +250,49 @@ class _RoutePQH(_OperationConfig[R, K], Generic[P, Q, H, R, K]):
     request: _RequestPQH[P, Q, H]
 
 
-class _RequestPQB(TypedDict, Generic[P, Q, J]):
+class _RequestPQB(TypedDict, Generic[P, Q, B]):
     params: type[P]
     query: type[Q]
-    body: RequestBody[J]
+    body: B
     cookies: NotRequired[type]
 
 
-class _RoutePQB(_OperationConfig[R, K], Generic[P, Q, J, R, K]):
-    request: _RequestPQB[P, Q, J]
+class _RoutePQB(_OperationConfig[R, K], Generic[P, Q, B, R, K]):
+    request: _RequestPQB[P, Q, B]
 
 
-class _RequestPHB(TypedDict, Generic[P, J, H]):
+class _RequestPHB(TypedDict, Generic[P, B, H]):
     params: type[P]
     headers: type[H]
-    body: RequestBody[J]
+    body: B
     cookies: NotRequired[type]
 
 
-class _RoutePHB(_OperationConfig[R, K], Generic[P, J, H, R, K]):
-    request: _RequestPHB[P, J, H]
+class _RoutePHB(_OperationConfig[R, K], Generic[P, B, H, R, K]):
+    request: _RequestPHB[P, B, H]
 
 
-class _RequestQHB(TypedDict, Generic[Q, J, H]):
+class _RequestQHB(TypedDict, Generic[Q, B, H]):
     query: type[Q]
     headers: type[H]
-    body: RequestBody[J]
+    body: B
     cookies: NotRequired[type]
 
 
-class _RouteQHB(_OperationConfig[R, K], Generic[Q, J, H, R, K]):
-    request: _RequestQHB[Q, J, H]
+class _RouteQHB(_OperationConfig[R, K], Generic[Q, B, H, R, K]):
+    request: _RequestQHB[Q, B, H]
 
 
-class _RequestPQHB(TypedDict, Generic[P, Q, J, H]):
+class _RequestPQHB(TypedDict, Generic[P, Q, B, H]):
     params: type[P]
     query: type[Q]
     headers: type[H]
-    body: RequestBody[J]
+    body: B
     cookies: NotRequired[type]
 
 
-class _RoutePQHB(_OperationConfig[R, K], Generic[P, Q, J, H, R, K]):
-    request: _RequestPQHB[P, Q, J, H]
+class _RoutePQHB(_OperationConfig[R, K], Generic[P, Q, B, H, R, K]):
+    request: _RequestPQHB[P, Q, B, H]
 
 
 class Route(Generic[P, Q, J, H, R, S]):
@@ -366,8 +379,14 @@ class CreateRoute(Protocol[D]):
     @overload
     def __call__(  # pyright: ignore[reportOverlappingOverload]
         self,
-        config: _RouteB[_J, _R, _K],
+        config: _RouteB[RequiredRequestBody[_J], _R, _K],
     ) -> type[Route[Any, Any, _J, Any, _R | D, _K]]: ...
+
+    @overload
+    def __call__(  # pyright: ignore[reportOverlappingOverload]
+        self,
+        config: _RouteB[RequestBody[_J], _R, _K],
+    ) -> type[Route[Any, Any, _J | None, Any, _R | D, _K]]: ...
 
     @overload
     def __call__(  # pyright: ignore[reportOverlappingOverload]
@@ -384,8 +403,14 @@ class CreateRoute(Protocol[D]):
     @overload
     def __call__(  # pyright: ignore[reportOverlappingOverload]
         self,
-        config: _RoutePB[_P, _J, _R, _K],
+        config: _RoutePB[_P, RequiredRequestBody[_J], _R, _K],
     ) -> type[Route[_P, Any, _J, Any, _R | D, _K]]: ...
+
+    @overload
+    def __call__(  # pyright: ignore[reportOverlappingOverload]
+        self,
+        config: _RoutePB[_P, RequestBody[_J], _R, _K],
+    ) -> type[Route[_P, Any, _J | None, Any, _R | D, _K]]: ...
 
     @overload
     def __call__(  # pyright: ignore[reportOverlappingOverload]
@@ -396,14 +421,26 @@ class CreateRoute(Protocol[D]):
     @overload
     def __call__(  # pyright: ignore[reportOverlappingOverload]
         self,
-        config: _RouteQB[_Q, _J, _R, _K],
+        config: _RouteQB[_Q, RequiredRequestBody[_J], _R, _K],
     ) -> type[Route[Any, _Q, _J, Any, _R | D, _K]]: ...
 
     @overload
     def __call__(  # pyright: ignore[reportOverlappingOverload]
         self,
-        config: _RouteHB[_J, _H, _R, _K],
+        config: _RouteQB[_Q, RequestBody[_J], _R, _K],
+    ) -> type[Route[Any, _Q, _J | None, Any, _R | D, _K]]: ...
+
+    @overload
+    def __call__(  # pyright: ignore[reportOverlappingOverload]
+        self,
+        config: _RouteHB[RequiredRequestBody[_J], _H, _R, _K],
     ) -> type[Route[Any, Any, _J, _H, _R | D, _K]]: ...
+
+    @overload
+    def __call__(  # pyright: ignore[reportOverlappingOverload]
+        self,
+        config: _RouteHB[RequestBody[_J], _H, _R, _K],
+    ) -> type[Route[Any, Any, _J | None, _H, _R | D, _K]]: ...
 
     @overload
     def __call__(  # pyright: ignore[reportOverlappingOverload]
@@ -414,26 +451,50 @@ class CreateRoute(Protocol[D]):
     @overload
     def __call__(  # pyright: ignore[reportOverlappingOverload]
         self,
-        config: _RoutePQB[_P, _Q, _J, _R, _K],
+        config: _RoutePQB[_P, _Q, RequiredRequestBody[_J], _R, _K],
     ) -> type[Route[_P, _Q, _J, Any, _R | D, _K]]: ...
 
     @overload
     def __call__(  # pyright: ignore[reportOverlappingOverload]
         self,
-        config: _RoutePHB[_P, _J, _H, _R, _K],
+        config: _RoutePQB[_P, _Q, RequestBody[_J], _R, _K],
+    ) -> type[Route[_P, _Q, _J | None, Any, _R | D, _K]]: ...
+
+    @overload
+    def __call__(  # pyright: ignore[reportOverlappingOverload]
+        self,
+        config: _RoutePHB[_P, RequiredRequestBody[_J], _H, _R, _K],
     ) -> type[Route[_P, Any, _J, _H, _R | D, _K]]: ...
 
     @overload
     def __call__(  # pyright: ignore[reportOverlappingOverload]
         self,
-        config: _RouteQHB[_Q, _J, _H, _R, _K],
+        config: _RoutePHB[_P, RequestBody[_J], _H, _R, _K],
+    ) -> type[Route[_P, Any, _J | None, _H, _R | D, _K]]: ...
+
+    @overload
+    def __call__(  # pyright: ignore[reportOverlappingOverload]
+        self,
+        config: _RouteQHB[_Q, RequiredRequestBody[_J], _H, _R, _K],
     ) -> type[Route[Any, _Q, _J, _H, _R | D, _K]]: ...
 
     @overload
     def __call__(  # pyright: ignore[reportOverlappingOverload]
         self,
-        config: _RoutePQHB[_P, _Q, _J, _H, _R, _K],
+        config: _RouteQHB[_Q, RequestBody[_J], _H, _R, _K],
+    ) -> type[Route[Any, _Q, _J | None, _H, _R | D, _K]]: ...
+
+    @overload
+    def __call__(  # pyright: ignore[reportOverlappingOverload]
+        self,
+        config: _RoutePQHB[_P, _Q, RequiredRequestBody[_J], _H, _R, _K],
     ) -> type[Route[_P, _Q, _J, _H, _R | D, _K]]: ...
+
+    @overload
+    def __call__(  # pyright: ignore[reportOverlappingOverload]
+        self,
+        config: _RoutePQHB[_P, _Q, RequestBody[_J], _H, _R, _K],
+    ) -> type[Route[_P, _Q, _J | None, _H, _R | D, _K]]: ...
 
     # Anything else (cookies only, a dict built at run time).
     @overload

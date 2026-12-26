@@ -54,7 +54,8 @@ def build_document(
         if route.config.get("hide"):
             continue
         operation = _operation(route, builder, builtin if invalid is None else invalid)
-        paths.setdefault(route.path, {})[route.method] = operation
+        path = route.path if route.path.startswith("/") else f"/{route.path}"
+        paths.setdefault(path, {})[route.method] = operation
     document["paths"] = paths
     if builder.components:
         existing = dict(document.get("components") or {})

@@ -11,20 +11,33 @@ from __future__ import annotations
 import inspect
 import logging
 import typing
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any, Literal, NamedTuple, Self, TypeVar, get_args, get_origin
+from urllib.parse import unquote
 
-from .context import Context, MalformedJSONError, RawHeaders, Request, Response, TypedResponse, own_copy, problem
+from .context import (
+    ClientDisconnectedError,
+    Context,
+    MalformedJSONError,
+    RawHeaders,
+    Request,
+    Response,
+    TypedResponse,
+    is_json,
+    own_copy,
+    problem,
+)
 from .openapi import OpenAPIConfig, build_document, check_config
 from .route import AnyRoute, ResponseConfig, StatusCode, route_class
-from .router import Prefix, new_router
+from .router import Prefix, check_path, new_router
 from .schema import ValidationError, dumps
 from .schemas import Checker, Encoder, ResponseEncoders, Schemas, TypeSchemas, json_default
 
 Handler = Callable[[Context[Any]], Response | Awaitable[Response]]
 Next = Callable[[], Awaitable[Response]]
-# ``async def mw(c, next): ...; res = await next(); ...; return res`` (return early to stop).
-Middleware = Callable[[Context[Any], Next], Awaitable[Response]]
+# ``async def mw(c, next): ...; res = await next(); ...; return res`` (return early to stop). Without a
+# ``return``, as in Hono, the answer is what ``next()`` gave.
+Middleware = Callable[[Context[Any], Next], Awaitable[Response | None]]
 # ``onError`` / ``notFound`` take handlers ``def h(c)`` (the error is ``c.error``) and middleware
 # ``async def mw(c, next)``; ``next()`` runs the rest of the chain and is ``None`` when it ends
 # without an answer, which the built-in response then gives.
@@ -70,7 +83,7 @@ class _Hook(NamedTuple):
 
 
 class _Entry:
-    __slots__ = ("checks", "handler", "hook", "is_async", "responses")
+    __slots__ = ("checks", "handler", "hook", "is_async", "other_bodies", "responses")
 
     def __init__(
         self,
@@ -78,12 +91,14 @@ class _Entry:
         checks: list[tuple[ValidTarget, Checker, bool]] | None = None,
         responses: ResponseEncoders | None = None,
         hook: _Hook | None = None,
+        other_bodies: Sequence[str] = (),
     ) -> None:
         self.handler = handler
         self.is_async = inspect.iscoroutinefunction(handler)
         self.checks = checks or []  # (target, checker, required) for c.req.valid
         self.responses = responses  # for c.json, or None when responses are not checked
         self.hook = hook  # answers a request part that does not match
+        self.other_bodies = other_bodies  # the media types the route takes besides JSON, not checked
 
     def with_hook(self, hook: _Hook | None) -> _Entry:
         """The entry in an app with ``hook``. A mounted app's own hook stays, and so do the responses
@@ -93,7 +108,7 @@ class _Entry:
         responses = self.responses
         if hook.encoders is not None:
             responses = {**hook.encoders, **(responses or {})}
-        return _Entry(self.handler, self.checks, responses, hook)
+        return _Entry(self.handler, self.checks, responses, hook, self.other_bodies)
 
 
 class _Fallback:
@@ -163,13 +178,15 @@ class TakibiAPI:
             if request.get(key) is not None:
                 checks.append((target, self.schemas.checker(request[key], target), True))
         body = request.get("body") or {}
-        for media_type, media in (body.get("content") or {}).items():
-            if "json" in media_type and media.get("schema") is not None:
+        content = body.get("content") or {}
+        for media_type, media in content.items():
+            if is_json(media_type) and media.get("schema") is not None:
                 checks.append(
                     ("json", self.schemas.checker(media["schema"], "json"), bool(body.get("required", False)))
                 )
         encoders = self._encoders(route.config.get("responses") or {})
-        self._add(route.method, route.path, _Entry(handler, checks, encoders).with_hook(self._hook))
+        others = [media_type.lower() for media_type in content if not is_json(media_type)]
+        self._add(route.method, route.path, _Entry(handler, checks, encoders, None, others).with_hook(self._hook))
         self._routes.append((route, self._hook))
         self._documents.clear()
         return self
@@ -202,7 +219,8 @@ class TakibiAPI:
                 return res
 
         ``prefix`` is whole path segments, read as in a route's path: ``"/orgs/{orgId}"`` covers
-        ``/orgs/7`` and ``/orgs/7/users``, not ``/orgs``.
+        ``/orgs/7`` and ``/orgs/7/users``, not ``/orgs``. It has no wildcard: ``"/api"`` covers what
+        ``"/api/*"`` does in Hono.
         """
         self._middleware.append((Prefix(prefix), middleware))
         return self
@@ -255,6 +273,7 @@ class TakibiAPI:
 
     # -- dispatch ------------------------------------------------------------------------------- #
     def _add(self, method: str, path: str, entry: _Entry) -> None:
+        check_path(path, "path")
         self._router.add(method, path, entry)
         self._registrations.append((method.upper(), path, entry))
 
@@ -287,11 +306,19 @@ class TakibiAPI:
             entry.responses if entry is not None else None,
             self._json_default,
         )
-        if self._middleware:
-            chain = [m for prefix, m in self._middleware if prefix.covers(path)]
-            if chain:
-                return await self._through(chain, 0, entry, c)
-        return await self._dispatch(entry, c)
+        chain = [m for prefix, m in self._middleware if prefix.covers(path)] if self._middleware else []
+        res = await self._through(chain, 0, entry, c)
+        try:
+            _check_headers(res.headers)
+        except (TypeError, ValueError) as exc:  # here, and not in the server, so that onError answers
+            c._headers = {k: v for k, v in (c._headers or {}).items() if _sendable({k: v})}
+            res = c._complete(await self._answer_error(exc, c))
+            try:
+                _check_headers(res.headers)
+            except (TypeError, ValueError) as failure:
+                log.exception("%s %s: the error handler failed", method, path, exc_info=failure)
+                res = _server_error(c)
+        return res
 
     async def _through(self, chain: list[Middleware], i: int, entry: _Entry | None, c: Context[Any]) -> Response:
         """The answer of the middleware in ``chain`` from ``i``, around the handler. Past the first, it is
@@ -299,11 +326,29 @@ class TakibiAPI:
         if i == len(chain):
             res = await self._dispatch(entry, c)
         else:
+            inner: Response | None = None
+
+            async def next() -> Response:
+                nonlocal inner
+                inner = await self._through(chain, i + 1, entry, c)
+                return inner
+
             try:
-                res = await chain[i](c, lambda: self._through(chain, i + 1, entry, c))
+                out = await chain[i](c, next)
+                if out is None:
+                    out = inner
+                if not isinstance(out, Response):
+                    raise TypeError(
+                        f"middleware {_name(chain[i])} returned {type(out).__name__}, not a Response: "
+                        "it has to answer itself, or to call `await next()`"
+                    )
+                res = out
+            except (MalformedJSONError, ClientDisconnectedError) as exc:
+                res = _answer_unreadable(exc, c)
             except Exception as exc:
                 res = await self._answer_error(exc, c)
-        return own_copy(res) if i and isinstance(res, Response) else res
+        res = c._complete(res)
+        return own_copy(res) if i else res
 
     async def _dispatch(self, entry: _Entry | None, c: Context[Any]) -> Response:
         try:
@@ -321,14 +366,16 @@ class TakibiAPI:
                     f"{entry.handler.__qualname__} returned {type(out).__name__}, not a Response (use c.json(...))"
                 )
             return out
-        except MalformedJSONError:  # RFC 9110 15.5.1
-            return problem(400, "Bad Request", "The request body is not valid JSON.", c.req.path)
+        except (MalformedJSONError, ClientDisconnectedError) as exc:
+            return _answer_unreadable(exc, c)
         except Exception as exc:
             return await self._answer_error(exc, c)
 
     async def _not_found(self, c: Context[Any]) -> Response:
         allowed = self._router.allowed(c.req.path)
         if allowed:  # RFC 9110 15.5.6
+            if "GET" in allowed:  # which answers HEAD too
+                allowed = sorted({*allowed, "HEAD"})
             res = problem(405, "Method Not Allowed", f"{c.req.method} is not allowed here.", c.req.path)
             res.headers["allow"] = ", ".join(allowed)
             return res
@@ -348,7 +395,7 @@ class TakibiAPI:
                     return out
             except Exception as failure:
                 log.exception("%s %s: the error handler failed", c.req.method, c.req.path, exc_info=failure)
-        return problem(500, "Internal Server Error", "An unexpected error occurred.", c.req.path)
+        return _server_error(c)
 
     async def _fallback(self, chain: list[_Fallback], i: int, c: Context[Any]) -> Response | None:
         """Runs the ``onError`` / ``notFound`` handlers in ``chain`` from ``i``; ``None`` past the end."""
@@ -370,11 +417,13 @@ class TakibiAPI:
             res = await self.handle(
                 method, scope["path"], scope.get("query_string", b""), scope.get("headers"), receive
             )
+            if isinstance(res, _Unsent):
+                return
+            items, body = _wire(res, method)
             # Python's str.encode here is faster than a Rust helper (measured).
-            headers = [(k.encode("latin-1"), v.encode("latin-1")) for k, v in _header_items(res.headers)]
-            headers.append((b"content-length", str(len(res.body)).encode()))
+            headers = [(k.encode("latin-1"), v.encode("latin-1")) for k, v in items]
             await send({"type": "http.response.start", "status": res.status, "headers": headers})
-            await send({"type": "http.response.body", "body": b"" if method == "HEAD" else res.body})
+            await send({"type": "http.response.body", "body": body})
         elif kind == "lifespan":
             while True:
                 message = await receive()
@@ -392,14 +441,17 @@ class TakibiAPI:
         method = scope.method
 
         async def receive() -> dict[str, Any]:
-            return {"type": "http.request", "body": await protocol(), "more_body": False}
+            try:
+                return {"type": "http.request", "body": await protocol(), "more_body": False}
+            except Exception as exc:
+                if type(exc).__name__ != "RSGIProtocolClosed":  # Granian is not imported here
+                    raise
+                return {"type": "http.disconnect"}
 
         res = await self.handle(method, scope.path, scope.query_string.encode("latin-1"), scope.headers, receive)
-        headers, body = _header_items(res.headers), res.body
-        if method == "HEAD":  # no body, but the length of the one GET sends, as on ASGI
-            headers.append(("content-length", str(len(body))))
-            body = b""
-        protocol.response_bytes(res.status, headers, body)
+        if isinstance(res, _Unsent):
+            return
+        protocol.response_bytes(res.status, *_wire(res, method))
 
     async def request(
         self,
@@ -410,8 +462,10 @@ class TakibiAPI:
         body: bytes | str | None = None,
         headers: Mapping[str, str] | None = None,
     ) -> Response:
-        """Call the app without a server, e.g. in tests: ``await app.request("/todos/1")``."""
+        """Call the app without a server, e.g. in tests: ``await app.request("/todos/1")``. The path is
+        percent-decoded, as servers do."""
         path, _, query = path.partition("?")
+        path = unquote(path)
         merged = {k.lower(): v for k, v in (headers or {}).items()}
         if json is not None:
             payload = dumps(json, self._json_default)
@@ -424,6 +478,69 @@ class TakibiAPI:
             return {"type": "http.request", "body": payload, "more_body": False}
 
         return await self.handle(method.upper(), path, query.encode(), raw_headers, receive)
+
+
+class _Unsent(Response):
+    """What a request whose client has left is answered with, for middleware to see."""
+
+    __slots__ = ()
+
+
+def _answer_unreadable(exc: MalformedJSONError | ClientDisconnectedError, c: Context[Any]) -> Response:
+    """The answer when the body cannot be read, wherever that was tried: not an error of the app."""
+    if isinstance(exc, ClientDisconnectedError):
+        log.info("%s", exc)
+        return _Unsent(b"", 499)  # the status nginx logs for this
+    return problem(400, "Bad Request", "The request body is not valid JSON.", c.req.path)  # RFC 9110 15.5.1
+
+
+def _server_error(c: Context[Any]) -> Response:
+    return problem(500, "Internal Server Error", "An unexpected error occurred.", c.req.path)
+
+
+def _name(fn: Callable[..., Any]) -> str:
+    return getattr(fn, "__qualname__", None) or type(fn).__qualname__
+
+
+def _check_headers(headers: Mapping[str, Any]) -> None:
+    """Raises for a header that cannot be sent, saying which one it is."""
+    for name, values in headers.items():
+        for value in values if isinstance(values, list) else (values,):
+            if not isinstance(value, str):
+                raise TypeError(f"the response header {name!r} is {type(value).__name__}, not a str")
+            if not value.isprintable() and any(c in value for c in "\r\n\0"):
+                raise ValueError(f"the response header {name!r} has a line break or NUL in its value")
+            if not value.isascii():
+                try:
+                    value.encode("latin-1")
+                except UnicodeEncodeError:
+                    raise ValueError(
+                        f"the response header {name!r} has characters outside Latin-1: percent-encode its value "
+                        "(urllib.parse.quote)"
+                    ) from None
+
+
+def _sendable(headers: Mapping[str, Any]) -> bool:
+    try:
+        _check_headers(headers)
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
+def _wire(res: Response, method: str) -> tuple[list[tuple[str, str]], bytes]:
+    """The headers and the body as they are sent, with the ``content-length`` that RFC 9110 8.6 asks for."""
+    items = [item for item in _header_items(res.headers) if item[0].lower() != "content-length"]
+    own = res.headers.get("content-length")
+    if res.status == 204 or res.status < 200:  # never
+        return items, b""
+    if res.status == 304 or (method == "HEAD" and own is not None and not res.body):
+        # The length of what a GET would answer with 200, which only the handler can know.
+        if isinstance(own, str):
+            items.append(("content-length", own))
+        return items, b""
+    items.append(("content-length", str(len(res.body))))
+    return items, b"" if method == "HEAD" else res.body
 
 
 def _header_items(headers: Mapping[str, str | list[str]]) -> list[tuple[str, str]]:
@@ -458,11 +575,15 @@ async def _check_request(entry: _Entry, c: Context[Any]) -> Response | None:
                 data = checker.decode(raw, coerce=True)
             else:
                 content_type = req.header("content-type") or ""
-                if "json" not in content_type:
-                    if required:  # RFC 9110 15.5.16
-                        detail = f"Content-Type {content_type or '(none)'} is not supported here"
-                        return problem(415, "Unsupported Media Type", detail, req.path)
+                if not required and not await req.body():  # not sent
+                    req._valid.setdefault(target, None)
                     continue
+                if not is_json(content_type):
+                    if _accepts(entry.other_bodies, content_type):  # the handler reads it
+                        req._valid.setdefault(target, None)
+                        continue
+                    detail = f"Content-Type {content_type or '(none)'} is not supported here"
+                    return problem(415, "Unsupported Media Type", detail, req.path)  # RFC 9110 15.5.16
                 try:  # parsed and checked in one pass
                     data = checker.decode_json(await req.body())
                 except ValueError:  # RFC 9110 15.5.1 (ValidationError is not a ValueError)
@@ -471,6 +592,12 @@ async def _check_request(entry: _Entry, c: Context[Any]) -> Response | None:
             return await _answer_invalid(entry.hook, ValidationResult(target, exc.issues), c)
         req._valid[target] = data
     return None
+
+
+def _accepts(media_types: Sequence[str], content_type: str) -> bool:
+    """Whether ``content_type`` is one of ``media_types``, which may be ranges (``image/*``)."""
+    sent = content_type.partition(";")[0].strip().lower()
+    return any(sent == m or m == "*/*" or (m.endswith("/*") and sent.startswith(m[:-1])) for m in media_types if sent)
 
 
 async def _answer_invalid(hook: _Hook | None, result: ValidationResult, c: Context[Any]) -> Response:

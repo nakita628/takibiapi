@@ -1,6 +1,6 @@
 //! JSON output, byte for byte what ``json.dumps(value, ensure_ascii=False, separators=(",", ":"))``
-//! writes. Values it cannot write the same way (non-finite floats, lone surrogates, non-``str``
-//! keys, unknown types) are ``Unsupported``: the caller then falls back to Python.
+//! writes, except for NaN and infinity: they are ``null``. Values it cannot write the same way (lone
+//! surrogates, non-``str`` keys, unknown types) are ``Unsupported``: the caller then falls back to Python.
 
 use std::fmt::Write as _;
 
@@ -51,9 +51,10 @@ impl std::fmt::Write for Hex<'_> {
 
 /// ``repr(float)``: the shortest digits that round-trip, in fixed notation when the decimal
 /// exponent is in ``(-4, 16]`` and scientific notation (``1e+16``, ``1e-05``) otherwise.
-fn write_float(out: &mut Vec<u8>, value: f64) -> JResult<()> {
+fn write_float(out: &mut Vec<u8>, value: f64) {
     if !value.is_finite() {
-        return Err(Fail::Unsupported); // json.dumps writes NaN / Infinity (not JSON)
+        out.extend_from_slice(b"null"); // JSON has no NaN and no infinity
+        return;
     }
     // ``{:e}`` gives the shortest round-tripping length; when several strings of that length
     // round-trip, Python picks the one closest to the value, which correct rounding to that many
@@ -95,7 +96,6 @@ fn write_float(out: &mut Vec<u8>, value: f64) -> JResult<()> {
         let e = decpt - 1;
         let _ = write!(Hex(out), "e{}{:02}", if e < 0 { '-' } else { '+' }, e.abs());
     }
-    Ok(())
 }
 
 fn write_int(out: &mut Vec<u8>, value: &Bound<'_, PyAny>) -> JResult<()> {
@@ -148,7 +148,8 @@ pub fn write_any(
         return write_int(out, value);
     }
     if value.is_instance_of::<PyFloat>() {
-        return write_float(out, value.extract::<f64>()?);
+        write_float(out, value.extract::<f64>()?);
+        return Ok(());
     }
     if value.is_instance_of::<PyList>() || value.is_instance_of::<PyTuple>() {
         out.push(b'[');

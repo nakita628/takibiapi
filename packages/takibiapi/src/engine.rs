@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use pyo3::exceptions::{PyOverflowError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyFrozenSet, PyInt, PyList, PySet, PyString, PyTuple};
 
@@ -57,6 +58,18 @@ fn py_int<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyAny>> {
     }
 }
 
+/// ``out``, or None where Python raises ``E``: the number does not fit.
+fn unless<'py, E: pyo3::type_object::PyTypeInfo>(
+    py: Python<'py>,
+    out: PyResult<Bound<'py, PyAny>>,
+) -> PyResult<Out<'py>> {
+    match out {
+        Ok(v) => Ok(Some(v)),
+        Err(err) if err.is_instance_of::<E>(py) => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
 fn container<'py>(py: Python<'py>, kind: Container, items: Vec<Bound<'py, PyAny>>) -> PyResult<Bound<'py, PyAny>> {
     Ok(match kind {
         Container::List => PyList::new(py, items)?.into_any(),
@@ -79,7 +92,7 @@ fn parse_format<'py>(py: Python<'py>, format: Format, text: &str, cx: &mut Ctx) 
     };
     match parsed {
         Ok(v) => Ok(Some(v)),
-        Err(err) if err.is_instance_of::<pyo3::exceptions::PyValueError>(py) => {
+        Err(err) if err.is_instance_of::<PyValueError>(py) => {
             cx.fail("invalid_format", format.message());
             Ok(None)
         }
@@ -169,7 +182,8 @@ fn build_object<'py>(
     py: Python<'py>,
     def: &ObjectDef,
     values: Vec<Option<Bound<'py, PyAny>>>,
-) -> PyResult<Bound<'py, PyAny>> {
+    cx: &mut Ctx,
+) -> PyResult<Out<'py>> {
     let dict = PyDict::new(py);
     for (f, v) in def.fields.iter().zip(values) {
         match v {
@@ -184,9 +198,19 @@ fn build_object<'py>(
         }
     }
     match &def.cls {
-        Some(cls) if def.direct => new_with_dict(cls.bind(py), &dict),
-        Some(cls) => cls.bind(py).call((), Some(&dict)),
-        None => Ok(dict.into_any()),
+        Some(cls) if def.direct => new_with_dict(cls.bind(py), &dict).map(Some),
+        Some(cls) => match cls.bind(py).call((), Some(&dict)) {
+            Err(err) if err.is_instance_of::<PyValueError>(py) => {
+                // Its __post_init__ refuses the values.
+                let message = err.value(py).str()?;
+                let message = message.to_string_lossy();
+                let shown = if message.is_empty() { "Invalid value" } else { &message };
+                cx.fail("invalid_value", shown.to_owned());
+                Ok(None)
+            }
+            out => out.map(Some),
+        },
+        None => Ok(Some(dict.into_any())),
     }
 }
 
@@ -237,8 +261,7 @@ impl Plan {
                         }
                         (Node::Float, Num::Int(i)) => Some(PyFloat::new(py, *i as f64).into_any()),
                         (Node::Float, Num::Big(s)) => {
-                            let f: f64 = env(py)?.float_.bind(py).call1((py_int(py, s)?,))?.extract()?;
-                            f.is_finite().then(|| PyFloat::new(py, f).into_any())
+                            unless::<PyOverflowError>(py, env(py)?.float_.bind(py).call1((py_int(py, s)?,)))?
                         }
                         (Node::Float, Num::Float(f)) if f.is_finite() => Some(PyFloat::new(py, *f).into_any()),
                         _ => None,
@@ -434,7 +457,7 @@ impl Plan {
         if cx.issues.len() > before {
             return Ok(None);
         }
-        Ok(Some(build_object(py, def, values)?))
+        Ok(build_object(py, def, values, cx)?)
     }
 
     // -- Python values ------------------------------------------------------------------------- //
@@ -497,7 +520,10 @@ impl Plan {
                     if let Ok(s) = value.cast::<PyString>() {
                         let text = s.to_cow()?;
                         if int_text(&text) {
-                            return Ok(Some(py_int(py, text.strip_prefix('+').unwrap_or(&text))?));
+                            let int = py_int(py, text.strip_prefix('+').unwrap_or(&text));
+                            if let Some(int) = unless::<PyValueError>(py, int)? {
+                                return Ok(Some(int));
+                            }
                         }
                     }
                 }
@@ -671,7 +697,7 @@ impl Plan {
                 if cx.issues.len() > before {
                     return Ok(None);
                 }
-                Ok(Some(build_object(py, def, values)?))
+                build_object(py, def, values, cx)
             }
         }
     }

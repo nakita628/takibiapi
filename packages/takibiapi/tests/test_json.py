@@ -174,7 +174,7 @@ def test_dumps_names_what_it_cannot_write(rust: bool, monkeypatch: pytest.Monkey
 
 @needs_core
 def test_dumps_leaves_the_rest_to_python() -> None:
-    for value in (float("nan"), {1: "int key"}, "\ud800", object(), {"x": float("inf")}):
+    for value in ({1: "int key"}, "\ud800", object()):
         assert core.dumps(value) is None
     loop: list[Any] = []
     loop.append(loop)

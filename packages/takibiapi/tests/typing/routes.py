@@ -15,6 +15,7 @@ from takibiapi import (
     ValidationResult,
     createRoute,
 )
+from takibiapi.app import Next
 
 
 class TodoParams(TypedDict):
@@ -54,7 +55,7 @@ class putTodoRoute(
             "request": {
                 "params": TodoParams,
                 "query": Search,
-                "body": {"content": {"application/json": {"schema": NewTodo}}},
+                "body": {"required": True, "content": {"application/json": {"schema": NewTodo}}},
             },
             "responses": {
                 200: {"description": "ok", "content": {"application/json": {"schema": Todo}}},
@@ -86,6 +87,29 @@ async def putTodoRouteHandler(c: Context[putTodoRoute]):
     return c.json(Todo(id=params["todoId"], title=body.title), 200)
 
 
+class patchTodoRoute(
+    createRoute(
+        {
+            "method": "patch",
+            "path": "/todos",
+            "request": {"query": Search, "body": {"content": {"application/json": {"schema": NewTodo}}}},
+            "responses": {200: {"description": "ok"}},
+        }
+    )
+):
+    pass
+
+
+def patchTodoRouteHandler(c: Context[patchTodoRoute]):
+    reveal_type(c.req.valid("query"), expected_text="Search")
+    reveal_type(c.req.valid("json"), expected_text="NewTodo | None")  # a body that may be left out
+    return c.body()
+
+
+async def withoutReturn(c: Context[Any], next: Next) -> None:
+    await next()
+
+
 class getOtherRoute(
     createRoute(
         {
@@ -107,6 +131,7 @@ def getOtherRouteHandler(c: Context[getOtherRoute]):
 app = TakibiAPI()
 app.openapi(putTodoRoute, putTodoRouteHandler)
 app.openapi(getOtherRoute, getOtherRouteHandler)
+app.use(withoutReturn)
 app.openapi(putTodoRoute, getOtherRouteHandler)  # pyright: ignore[reportArgumentType]  # another route's handler
 
 
