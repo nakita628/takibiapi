@@ -20,7 +20,7 @@ from zopy.declarative import Object, ObjectMeta
 from zopy.registries import globalRegistry, openapiParamRegistry
 
 from takibiapi import ValidationError
-from takibiapi.schema import dumps, loads
+from takibiapi.schema import MAX_ISSUES, dumps, loads
 
 from .problems import ValidationProblem
 
@@ -71,7 +71,7 @@ def _checked(tp: Any, target: str) -> Any:
 
 
 def _issues(error: Any) -> list[dict[str, Any]]:
-    return [{"path": list(i["path"]), "code": i["code"], "message": i["message"]} for i in error.issues]
+    return [{"path": list(i["path"]), "code": i["code"], "message": i["message"]} for i in error.issues[:MAX_ISSUES]]
 
 
 def _unwrapped(schema: Any) -> Any:

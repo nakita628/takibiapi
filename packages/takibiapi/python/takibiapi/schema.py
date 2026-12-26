@@ -36,15 +36,21 @@ _PRIMITIVES: dict[type, str] = {str: "string", int: "integer", float: "number", 
 _ARRAYS = (list, tuple, set, frozenset)
 # How deep the arrays and objects of a JSON body may be nested: ``MAX_DEPTH`` in the Rust engine.
 MAX_DEPTH = 200
+# How many issues a ``ValidationError`` has at most (``MAX_ISSUES`` in the Rust engine): a small request can
+# have a wrong value for every other byte. One more than ``LISTED_ISSUES``, the number an answer lists,
+# so that it can say that there are others.
+LISTED_ISSUES = 100
+MAX_ISSUES = LISTED_ISSUES + 1
 # Text accepted for int / float parts (ASCII only, as JSON numbers; no "1_000", " 1", "nan").
 _INT = re.compile(r"[+-]?[0-9]+")
 _FLOAT = re.compile(r"[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?")
 
 
 class ValidationError(Exception):
-    """A value does not match its type. ``issues``: ``[{"path", "code", "message"}]``."""
+    """A value does not match its type. ``issues``: ``[{"path", "code", "message"}]``, at most ``MAX_ISSUES``."""
 
     def __init__(self, issues: list[dict[str, Any]]) -> None:
+        issues = issues[:MAX_ISSUES]
         super().__init__("; ".join(f"{'.'.join(map(str, i['path'])) or '(root)'}: {i['message']}" for i in issues))
         self.issues = issues
 
@@ -253,11 +259,15 @@ def decode(tp: Any, value: Any, *, coerce: bool = False) -> Any:
 _Found = dict[tuple[int, int], tuple[bool, Any, Any]]
 
 
+_NOT_LISTED: dict[str, Any] = {}  # an issue past MAX_ISSUES: only their number counts
+
+
 class _Checker:
     def __init__(self, *, coerce: bool, found: _Found | None = None) -> None:
         self.coerce = coerce
         self.issues: list[dict[str, Any]] = []
         self.found = found  # inside a member of a union: what the unions in it gave
+        self.limit = MAX_ISSUES
 
     def run(self, tp: Any, value: Any) -> Any:
         out = self.check(tp, value, [])
@@ -266,7 +276,8 @@ class _Checker:
         return out
 
     def fail(self, path: list[Any], code: str, message: str) -> None:
-        self.issues.append({"path": list(path), "code": code, "message": message})
+        listed = len(self.issues) < self.limit
+        self.issues.append({"path": list(path), "code": code, "message": message} if listed else _NOT_LISTED)
 
     def check(self, tp: Any, value: Any, path: list[Any]) -> Any:
         tp = unwrap(tp)[0]
@@ -376,6 +387,7 @@ class _Checker:
         found: _Found = {} if self.found is None else self.found
         for member in members:
             attempt = _Checker(coerce=self.coerce, found=found)
+            attempt.limit = 0  # nobody sees its issues
             out = attempt.check(member, value, path)
             if not attempt.issues:
                 return True, out, value

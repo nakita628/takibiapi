@@ -76,7 +76,7 @@ A body may be left out unless the route says `"required": True`: `c.req.valid("j
 
 Only types are checked: `Annotated` keywords (`minLength`, `maximum`, ...) are written to the document but not checked, and responses are not checked at run time. For those, use [pydantic-takibiapi](../pydantic-takibiapi) or [zopy-takibiapi](../zopy-takibiapi).
 
-A wrong type gets **422** Problem Details (`errors: [{in, path, code, message}]`), or [your own response](#validation-errors); invalid JSON, or JSON nested more than 200 levels deep, gets **400**, a body with a Content-Type that the route does not declare **415**.
+A wrong type gets **422** Problem Details (`errors: [{in, path, code, message}]`, the first 100), or [your own response](#validation-errors); invalid JSON, or JSON nested more than 200 levels deep, gets **400**, a body with a Content-Type that the route does not declare **415**.
 
 ## Errors
 

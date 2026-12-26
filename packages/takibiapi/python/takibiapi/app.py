@@ -30,7 +30,7 @@ from .context import (
 from .openapi import OpenAPIConfig, build_document, check_config
 from .route import AnyRoute, ResponseConfig, StatusCode, route_class
 from .router import Prefix, check_path, new_router
-from .schema import ValidationError, dumps
+from .schema import LISTED_ISSUES, ValidationError, dumps
 from .schemas import Checker, Encoder, ResponseEncoders, Schemas, TypeSchemas, json_default
 
 Handler = Callable[[Context[Any]], Response | Awaitable[Response]]
@@ -55,7 +55,7 @@ class ValidationResult(NamedTuple):
     """What ``defaultHook`` is given: the request part that does not match its schema, and why."""
 
     target: ValidTarget
-    issues: list[dict[str, Any]]  # [{"path", "code", "message"}]
+    issues: list[dict[str, Any]]  # [{"path", "code", "message"}], the first 100
 
 
 # ``defaultHook``: the response to an invalid request part, or ``None`` for the built-in 422.
@@ -589,7 +589,8 @@ async def _check_request(entry: _Entry, c: Context[Any]) -> Response | None:
                 except ValueError:  # RFC 9110 15.5.1 (ValidationError is not a ValueError)
                     return problem(400, "Bad Request", "The request body is not valid JSON.", req.path)
         except ValidationError as exc:  # well-formed but of the wrong type: RFC 9110 15.5.21
-            return await _answer_invalid(entry.hook, ValidationResult(target, exc.issues), c)
+            more = len(exc.issues) > LISTED_ISSUES
+            return await _answer_invalid(entry.hook, ValidationResult(target, exc.issues[:LISTED_ISSUES]), c, more)
         req._valid[target] = data
     return None
 
@@ -600,7 +601,7 @@ def _accepts(media_types: Sequence[str], content_type: str) -> bool:
     return any(sent == m or m == "*/*" or (m.endswith("/*") and sent.startswith(m[:-1])) for m in media_types if sent)
 
 
-async def _answer_invalid(hook: _Hook | None, result: ValidationResult, c: Context[Any]) -> Response:
+async def _answer_invalid(hook: _Hook | None, result: ValidationResult, c: Context[Any], more: bool) -> Response:
     """The hook's response, or the built-in 422 without a hook or when it returns ``None``."""
     if hook is not None:
         out = hook.fn(result, c)
@@ -610,23 +611,31 @@ async def _answer_invalid(hook: _Hook | None, result: ValidationResult, c: Conte
             if not isinstance(out, Response):
                 raise TypeError(f"defaultHook returned {type(out).__name__}, not a Response (use c.json(...))")
             return out
-    return _validation_problem(result.target, result.issues, c.req.path)
+    return _validation_problem(result.target, result.issues, c.req.path, more)
 
 
-def _validation_problem(target: str, issues: list[dict[str, Any]], instance: str) -> Response:
-    """422 Problem Details with one entry per issue (``ValidationProblem`` in the document)."""
+def _validation_problem(target: str, issues: list[dict[str, Any]], instance: str, more: bool) -> Response:
+    """422 Problem Details with one entry per issue (``ValidationProblem`` in the document); ``more``: there
+    are others."""
     location = _LOCATIONS[target]
     errors = [
         {
             "in": location,
-            "path": ".".join(str(p) for p in issue["path"]),
+            "path": _shortened(".".join(_shortened(str(p)) for p in issue["path"])),
             "code": issue["code"],
             "message": issue["message"],
         }
         for issue in issues
     ]
     detail = f"The request {location} is invalid." if location == "body" else f"Invalid {location} parameters."
+    if more:
+        detail += f" Only the first {LISTED_ISSUES} errors are listed."
     return problem(422, "Unprocessable Content", detail, instance, VALIDATION_PROBLEM_TYPE, errors=errors)
+
+
+def _shortened(text: str) -> str:
+    """The keys of a request can be of any length, and a path has them once for every error under them."""
+    return text if len(text) <= 1000 else f"{text[:1000]}…"
 
 
 def _check_handler(route: type[AnyRoute], handler: Callable[..., Any]) -> None:

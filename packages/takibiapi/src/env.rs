@@ -8,6 +8,9 @@ use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyList, PyString, PyTuple};
 
+/// How many issues are given to Python: ``MAX_ISSUES`` in ``takibiapi.schema``.
+const MAX_ISSUES: usize = 101;
+
 #[derive(Debug, Clone)]
 pub enum Seg {
     Key(Arc<str>), // shared with the plan's field names: no allocation per field
@@ -19,6 +22,7 @@ pub struct Issue {
     pub path: Vec<Seg>,
     pub code: &'static str,
     pub message: String,
+    pub listed: bool, // false for those past MAX_ISSUES: only their number counts, and they own no memory
 }
 
 /// Where in the input a union was checked: the union, and the position in the JSON bytes or the
@@ -39,21 +43,29 @@ pub struct Found {
 pub struct Ctx {
     pub path: Vec<Seg>,
     pub issues: Vec<Issue>,
-    pub nested: bool, // inside a member of a union
+    pub listed: usize, // how many issues of the whole value are listed so far
+    pub nested: bool,  // inside a member of a union
     pub found: Option<Box<Found>>,
 }
 
 impl Ctx {
     pub fn fail(&mut self, code: &'static str, message: impl Into<String>) {
-        self.issues.push(Issue {
-            path: self.path.clone(),
-            code,
-            message: message.into(),
-        });
+        self.push(code, || message.into());
     }
 
     pub fn type_error(&mut self, expected: &str, received: &str) {
-        self.fail("invalid_type", format!("Expected {expected}, received {received}"));
+        self.push("invalid_type", || format!("Expected {expected}, received {received}"));
+    }
+
+    fn push(&mut self, code: &'static str, message: impl FnOnce() -> String) {
+        let listed = self.listed < MAX_ISSUES;
+        self.issues.push(Issue {
+            path: if listed { self.path.clone() } else { Vec::new() },
+            code,
+            message: if listed { message() } else { String::new() },
+            listed,
+        });
+        self.listed += usize::from(listed);
     }
 
     /// A context for one attempt (a union member, an object field) at the same path; give the
@@ -62,21 +74,26 @@ impl Ctx {
         Ctx {
             path: std::mem::take(&mut self.path),
             issues: Vec::new(),
+            listed: self.listed,
             nested: self.nested,
             found: self.found.take(),
         }
     }
 
-    /// A context for a member of a union.
+    /// A context for a member of a union, whose issues nobody sees.
     pub fn member(&mut self) -> Ctx {
         Ctx {
             nested: true,
+            listed: MAX_ISSUES,
             ..self.child()
         }
     }
 
     pub fn finish(&mut self, child: Ctx) -> Vec<Issue> {
         self.path = child.path;
+        if self.nested == child.nested {
+            self.listed = child.listed;
+        }
         // Outside of any union, nothing reads what was found again.
         self.found = if self.nested { child.found } else { None };
         child.issues
@@ -84,11 +101,13 @@ impl Ctx {
 
     pub fn to_py<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
         let out = PyList::empty(py);
-        for issue in &self.issues {
+        // One Python text for the keys that several paths share: the input decides how long they are.
+        let mut keys: HashMap<*const u8, Bound<'py, PyString>> = HashMap::new();
+        for issue in self.issues.iter().filter(|issue| issue.listed) {
             let path = PyList::empty(py);
             for seg in &issue.path {
                 match seg {
-                    Seg::Key(k) => path.append(&**k)?,
+                    Seg::Key(k) => path.append(&*keys.entry(k.as_ptr()).or_insert_with(|| PyString::new(py, k)))?,
                     Seg::Index(i) => path.append(i)?,
                 }
             }
