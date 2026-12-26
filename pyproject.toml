@@ -91,6 +91,8 @@ venvPath = "."
 venv = ".venv"
 pythonVersion = "3.12"
 typeCheckingMode = "standard"
+# This check took most of the time of a run, on the overloads of `createRoute`, which ignore it anyway.
+reportOverlappingOverload = false
 
 # ---------------------------------------------------------------- pytest
 [tool.pytest.ini_options]

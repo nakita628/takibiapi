@@ -1,6 +1,6 @@
 # Releases the packages to PyPI, with nobody approving or merging anything: a changeset
 # (.changeset/*.md, see .changeset/README.md) that reaches main is the decision to release. Once CI
-# has passed on main, these jobs run in turn:
+# has passed on main, these jobs run, `plan` and `build` at the same time as `ci` and `merge`:
 #
 #   version        while changesets are pending, opens or updates the release pull request: it bumps
 #                  the versions, writes each CHANGELOG.md and deletes the changesets
@@ -12,7 +12,7 @@
 #                  yet, and checks that each CHANGELOG.md has the entry: it is the release note, there
 #                  is no GitHub release.
 #   tag            tags the commit `<directory>-v<version>` per package.
-#   build          builds the distributions.
+#   build          builds the distributions, from the commit `ci` checks.
 #   publish-pypi   publishes them with trusted publishing (OIDC, no token).
 #
 # Every step skips what is already done, so a run that failed part-way is finished by re-running its
@@ -25,7 +25,7 @@
 # allow GitHub Actions to create pull requests (Settings > Actions > General > Workflow permissions).
 #
 # To merge the release pull request by hand instead, delete the `merge` job, and `merge` from `needs`
-# and `if` of `plan`: a merge by hand is a push to main like any other, and the run after it publishes.
+# and `if` of `tag`: a merge by hand is a push to main like any other, and the run after it publishes.
 #
 # The packages are the list in `plan` (`<directory>:<rust>`), with the version in pyproject.toml: a
 # package with a Rust extension gets platform wheels from maturin for every interpreter listed below,
@@ -63,9 +63,6 @@ permissions: {}
 concurrency:
   group: release
   queue: max
-
-env:
-  INTERPRETERS: python3.12 python3.13 python3.14
 
 jobs:
   version:
@@ -174,16 +171,15 @@ jobs:
             exit 1
           fi
 
-  # `ci` and `merge` are skipped in most runs, and a job left to the default condition is skipped with
-  # them, so this one and those after it spell theirs out. It also runs when `version` failed: a
-  # changeset that does not apply holds back only its own release.
+  # Does not wait for `ci` and `merge`, and `build` neither: that saves their time. `tag` does, and
+  # nothing is published without it. This job also runs when `version` failed: a changeset that does
+  # not apply holds back only its own release.
   plan:
     name: Plan the release
-    needs: [version, merge]
+    needs: version
     if: >-
       !cancelled() && (github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' &&
-      (needs.version.outputs.pr == '' || needs.merge.outputs.merged == 'true')))
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'))
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -213,14 +209,18 @@ jobs:
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           DISPATCH=false
           [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && DISPATCH=true
-          WHEELS='[
-            {"name": "wheels-linux-x86_64",  "runner": "ubuntu-latest",    "kind": "wheel", "target": "x86_64"},
-            {"name": "wheels-linux-aarch64", "runner": "ubuntu-24.04-arm", "kind": "wheel", "target": "aarch64"},
-            {"name": "wheels-macos-x86_64",  "runner": "macos-15-intel",   "kind": "wheel", "target": "x86_64"},
-            {"name": "wheels-macos-aarch64", "runner": "macos-15",         "kind": "wheel", "target": "aarch64"},
-            {"name": "wheels-windows-x64",   "runner": "windows-latest",   "kind": "wheel", "target": "x64"},
-            {"name": "sdist",                "runner": "ubuntu-latest",    "kind": "sdist", "target": ""}
-          ]'
+          # A build for each platform and Python, so that none waits for another one. The macOS wheels
+          # are built on Linux, with zig as the linker: it can take GitHub more than 15 minutes to find
+          # a free Mac, and then it cancels the job.
+          WHEELS=$(jq -nc '
+            ({name: "linux-x86_64", runner: "ubuntu-latest", target: "x86_64"},
+             {name: "linux-aarch64", runner: "ubuntu-24.04-arm", target: "aarch64"},
+             {name: "macos-x86_64", runner: "ubuntu-latest", target: "x86_64-apple-darwin", args: "--zig"},
+             {name: "macos-aarch64", runner: "ubuntu-latest", target: "aarch64-apple-darwin", args: "--zig"},
+             {name: "windows-x64", runner: "windows-latest", target: "x64"}) as $platform
+            | ("3.12", "3.13", "3.14") as $python
+            | $platform + {name: "wheels-\($platform.name)-\($python)", kind: "wheel", python: $python}' | jq -sc .)
+          SDIST='{"name": "sdist", "runner": "ubuntu-latest", "kind": "sdist"}'
           PLANNED='[]'
           FAILED=false
           while read -r SPEC; do
@@ -257,11 +257,11 @@ jobs:
             exit 1
           fi
           # What each job takes: the build matrix (one entry per distribution), and the packages each publish job releases.
-          BUILDS=$(jq -c --argjson dispatch "$DISPATCH" --argjson wheels "$WHEELS" '
+          BUILDS=$(jq -c --argjson dispatch "$DISPATCH" --argjson wheels "$WHEELS" --argjson sdist "$SDIST" '
             [ .[] | select($dispatch or .unpublished) | . as $p
-              | (if .rust then $wheels
-                 else [{name: "dist", runner: "ubuntu-latest", kind: "pure", target: ""}] end)[]
-              | {package: $p.package, name, runner, kind, target} ]' <<< "$PLANNED")
+              | (if .rust then $wheels + [$sdist]
+                 else [{name: "dist", runner: "ubuntu-latest", kind: "pure"}] end)[]
+              | {package: $p.package} + . ]' <<< "$PLANNED")
           PYPI=$(jq -c --argjson dispatch "$DISPATCH" '[ .[] | select($dispatch or .unpublished) ]' <<< "$PLANNED")
           {
             echo "packages=$PLANNED"
@@ -270,11 +270,14 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "builds: $(jq -r '[.[] | "\(.package)/\(.name)"] | join(", ")' <<< "$BUILDS")"
 
+  # Without a release pull request `ci` and `merge` are skipped, and a job left to the default
+  # condition is skipped with them, so this one and those after it spell theirs out.
   tag:
     name: Tag ${{ matrix.package }}
-    needs: plan
+    needs: [version, merge, plan]
     if: >-
       !cancelled() && needs.plan.result == 'success' && github.event_name == 'workflow_run' &&
+      (needs.version.outputs.pr == '' || needs.merge.outputs.merged == 'true') &&
       needs.plan.outputs.packages != '[]'
     runs-on: ubuntu-latest
     permissions:
@@ -339,14 +342,11 @@ jobs:
         with:
           ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
-      # Linux wheels are built inside maturin's manylinux container, which carries the interpreters.
-      - if: matrix.kind == 'wheel' && runner.os != 'Linux'
+      # On Linux, maturin's containers have the interpreters, and maturin knows the ones of macOS.
+      - if: matrix.kind == 'wheel' && runner.os == 'Windows'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: |
-            3.12
-            3.13
-            3.14
+          python-version: ${{ matrix.python }}
       - name: Build the wheels (maturin)
         if: matrix.kind == 'wheel'
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
@@ -354,7 +354,7 @@ jobs:
           working-directory: packages/${{ matrix.package }}
           target: ${{ matrix.target }}
           manylinux: auto
-          args: --release --out dist --interpreter ${{ env.INTERPRETERS }}
+          args: --release --out dist --interpreter python${{ matrix.python }} ${{ matrix.args }}
       - name: Build the sdist (maturin)
         if: matrix.kind == 'sdist'
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
