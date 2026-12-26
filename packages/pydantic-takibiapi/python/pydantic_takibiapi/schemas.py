@@ -230,6 +230,8 @@ def to_openapi30(schema: Any) -> Any:
         out["type"] = kinds[0] if len(kinds) == 1 else kinds
     if "const" in out:
         out["enum"] = [out.pop("const")]
+    if out.get("nullable") is True and isinstance(out.get("enum"), list) and None not in out["enum"]:
+        out["enum"] = [*out["enum"], None]  # it lists every valid value, whatever nullable says
     if isinstance(out.get("examples"), list):
         examples = out.pop("examples")
         if examples:

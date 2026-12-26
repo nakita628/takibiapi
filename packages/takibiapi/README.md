@@ -72,9 +72,11 @@ params = c.req.valid("param")  # "/todos/7" -> {"todoId": 7}: text converted to 
 
 Query keys, headers and cookies that the route does not declare are ignored.
 
+A body may be left out unless the route says `"required": True`: `c.req.valid("json")` is `None` then, for the type checker too.
+
 Only types are checked: `Annotated` keywords (`minLength`, `maximum`, ...) are written to the document but not checked, and responses are not checked at run time. For those, use [pydantic-takibiapi](../pydantic-takibiapi) or [zopy-takibiapi](../zopy-takibiapi).
 
-A wrong type gets **422** Problem Details (`errors: [{in, path, code, message}]`), or [your own response](#validation-errors); invalid JSON, or JSON nested more than 200 levels deep, gets **400**, a required body with another Content-Type **415**.
+A wrong type gets **422** Problem Details (`errors: [{in, path, code, message}]`), or [your own response](#validation-errors); invalid JSON, or JSON nested more than 200 levels deep, gets **400**, a body with a Content-Type that the route does not declare **415**.
 
 ## Errors
 
@@ -146,7 +148,7 @@ async def signedIn(c, next):
 app.use(signedIn, prefix="/orgs/{orgId}")  # /orgs/7 and everything under it
 ```
 
-`prefix` is whole path segments, read as in a route's path, and without one the middleware runs for every request. The middleware of a mounted app (`app.route("/orgs/{orgId}", orgs)`) runs for the paths under its prefix. `await next()` is the response, for the middleware to change: what it sets in `res.headers` is for this request only.
+`prefix` is whole path segments, read as in a route's path (`/orgs/{orgId}`, not `/orgs/:orgId`, and `/api` rather than `/api/*`; other forms are a `ValueError`), and without one the middleware runs for every request. The middleware of a mounted app (`app.route("/orgs/{orgId}", orgs)`) runs for the paths under its prefix. `await next()` is the response, for the middleware to change: what it sets in `res.headers` is for this request only.
 
 CORS, as Hono's `hono/cors`:
 
@@ -223,7 +225,7 @@ def getProfileRouteHandler(c: Context[getProfileRoute]):
     return c.json(profile)
 ```
 
-`setCookie` adds a `Set-Cookie` header to the response the handler returns (`c.header(name, value, append=True)` underneath); `path` is `/` unless given, and the options are the header's attributes (`domain`, `expires`, `httpOnly`, `maxAge`, `path`, `secure`, `sameSite`, `priority`, `partitioned`) plus `prefix`: `"secure"` names the cookie `__Secure-<name>`, `"host"` `__Host-<name>`, each with the attributes it requires. A signed cookie carries an HMAC-SHA256 of its value, in the format Takibi (npm) uses, so the two read each other's cookies with the same secret. `generateCookie` / `generateSignedCookie` give the header value alone.
+`setCookie` adds a `Set-Cookie` header to the answer, whoever builds it (`c.header(name, value, append=True)` underneath); `path` is `/` unless given, and the options are the header's attributes (`domain`, `expires`, `httpOnly`, `maxAge`, `path`, `secure`, `sameSite`, `priority`, `partitioned`) plus `prefix`: `"secure"` names the cookie `__Secure-<name>`, `"host"` `__Host-<name>`, each with the attributes it requires. A signed cookie carries an HMAC-SHA256 of its value, in the format Takibi (npm) uses, so the two read each other's cookies with the same secret. `generateCookie` / `generateSignedCookie` give the header value alone.
 
 ## OpenAPI
 

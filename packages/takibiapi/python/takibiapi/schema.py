@@ -73,16 +73,23 @@ def fields(tp: type) -> tuple[Field, ...]:
                 default, factory = f.default_factory, True
             out.append(Field(f.name, hints[f.name], default is dataclasses.MISSING, default, factory))
         return tuple(out)
-    total = getattr(tp, "__total__", True)
+    # ``__required_keys__`` follows the ``total`` of the class that declares a key, but does not see
+    # ``NotRequired`` in annotations that are strings (``from __future__ import annotations``).
+    by_total = tp.__required_keys__  # type: ignore[attr-defined]
     out = []
     for name, hint in hints.items():
-        required = total
-        origin = get_origin(hint)
-        if origin is Required or origin is NotRequired:
-            required = origin is Required
-            hint = get_args(hint)[0]
-        out.append(Field(name, hint, required))
+        explicit = _qualifier(hint)
+        out.append(Field(name, hint, name in by_total if explicit is None else explicit is Required))
     return tuple(out)
+
+
+def _qualifier(hint: Any) -> Any:
+    """``Required`` or ``NotRequired`` when the annotation of a TypedDict key says so, on either side of
+    ``Annotated``; else ``None``."""
+    while get_origin(hint) is typing.Annotated:
+        hint = get_args(hint)[0]
+    origin = get_origin(hint)
+    return origin if origin is Required or origin is NotRequired else None
 
 
 def unwrap(tp: Any) -> tuple[Any, dict[str, Any]]:
@@ -94,7 +101,8 @@ def unwrap(tp: Any) -> tuple[Any, dict[str, Any]]:
             if isinstance(extra, Mapping):
                 meta.update(extra)
     if get_origin(tp) is Required or get_origin(tp) is NotRequired:
-        return unwrap(get_args(tp)[0])
+        tp, inner = unwrap(get_args(tp)[0])
+        return tp, {**inner, **meta}
     return tp, meta
 
 
@@ -200,6 +208,10 @@ class SchemaBuilder:
         return self._nullable(inner) if len(members) < len(args) else inner
 
     def _nullable(self, schema: dict[str, Any]) -> dict[str, Any]:
+        if "enum" in schema:  # it lists every valid value, whatever ``type`` and ``nullable`` say
+            schema = {**schema, "enum": [*schema["enum"], None]}
+            if self.openapi31 and "type" not in schema:
+                return schema
         if self.openapi31:
             if isinstance(schema.get("type"), str):
                 return {**schema, "type": [schema["type"], "null"]}
@@ -270,7 +282,10 @@ class _Checker:
             return value if type(value) is bool else self._type_error(path, "boolean", value)
         if tp is int:
             if self.coerce and isinstance(value, str) and _INT.fullmatch(value):
-                return int(value)
+                try:
+                    return int(value)
+                except ValueError:  # more digits than Python converts
+                    return self._type_error(path, "integer", value)
             if isinstance(value, int) and type(value) is not bool:
                 return value
             if isinstance(value, float) and value.is_integer():
@@ -279,8 +294,13 @@ class _Checker:
         if tp is float:
             if self.coerce and isinstance(value, str) and _FLOAT.fullmatch(value):
                 value = float(value)
-            if isinstance(value, (int, float)) and type(value) is not bool and math.isfinite(value):
-                return float(value)
+            if isinstance(value, (int, float)) and type(value) is not bool:
+                try:
+                    number = float(value)
+                except OverflowError:  # an int beyond the range of float
+                    number = math.inf
+                if math.isfinite(number):
+                    return number
             return self._type_error(path, "number", value)
         if tp is str:
             return value if isinstance(value, str) else self._type_error(path, "string", value)
@@ -396,7 +416,10 @@ class _Checker:
                 continue
             out[f.name] = self.check(f.type, value[f.name], [*path, f.name])
         if dataclasses.is_dataclass(tp) and len(self.issues) == before:
-            return tp(**out)
+            try:
+                return tp(**out)
+            except ValueError as exc:  # its __post_init__ refuses the values
+                self.fail(path, "invalid_value", str(exc) or "Invalid value")
         return out
 
 
@@ -548,37 +571,56 @@ def _default(value: Any) -> Any:
     return out
 
 
-# One encoder instance: ``json.dumps`` re-reads its keyword arguments on every call.
-_py_encode = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"), default=_default).encode
-
-
 def dumps(value: Any, default: Callable[[Any], Any] | None = None) -> bytes:
     """Compact UTF-8 JSON; dataclasses, Enums, ``datetime`` and ``UUID`` are converted, and
-    ``default`` (as in ``json.dumps``) converts the objects nothing else does. Rust writes what it
-    can reproduce exactly; anything else (e.g. non-``str`` keys) goes through ``json``."""
+    ``default`` (as in ``json.dumps``) converts the objects nothing else does. NaN and infinity, which
+    JSON does not have, are ``null``, as ``JSON.stringify`` writes them. Rust writes what it can
+    reproduce exactly; anything else (e.g. non-``str`` keys) goes through ``json``."""
     if _core is not None:
         out = _core.dumps(value, default)
         if out is not None:
             return out
     if default is None:
-        return _utf8(_py_encode(value), value, _default)
+        return _py_dumps(value, _default)
 
     def chained(o: Any) -> Any:
         out = to_json(o)
         return default(o) if out is o else out
 
-    return _utf8(
-        json.JSONEncoder(ensure_ascii=False, separators=(",", ":"), default=chained).encode(value), value, chained
-    )
+    return _py_dumps(value, chained)
 
 
-def _utf8(text: str, value: Any, default: Callable[[Any], Any]) -> bytes:
-    """``text`` as UTF-8; text with a lone surrogate (which UTF-8 cannot carry) is written again
-    with ASCII escapes (``"\\ud800"``), still valid JSON for the same value."""
+def _py_dumps(value: Any, default: Callable[[Any], Any]) -> bytes:
+    def encode(value: Any, *, ascii_only: bool) -> str:
+        return json.JSONEncoder(
+            ensure_ascii=ascii_only, separators=(",", ":"), default=default, allow_nan=False
+        ).encode(value)
+
+    try:
+        text = encode(value, ascii_only=False)
+    except ValueError as exc:
+        if "Circular" in str(exc):
+            raise
+        value = _finite(value, default)
+        text = encode(value, ascii_only=False)
     try:
         return text.encode()
-    except UnicodeEncodeError:
-        return json.JSONEncoder(separators=(",", ":"), default=default).encode(value).encode()
+    except UnicodeEncodeError:  # a lone surrogate, which UTF-8 cannot carry: escaped ("\\ud800"), it is valid JSON
+        return encode(value, ascii_only=True).encode()
+
+
+def _finite(value: Any, default: Callable[[Any], Any]) -> Any:
+    """``value`` with ``None`` in place of NaN and infinity."""
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if value is None or isinstance(value, (str, int)):
+        return value
+    if isinstance(value, dict):
+        # A key is text in any case, for which ``json`` writes "NaN".
+        return {(json.dumps(k) if isinstance(k, float) else k): _finite(v, default) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_finite(v, default) for v in value]
+    return _finite(default(value), default)
 
 
 def loads(data: bytes) -> Any:

@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from collections.abc import Awaitable, Callable, Mapping
-from typing import TYPE_CHECKING, Any, Generic, Literal, TypeVar, overload
+from typing import TYPE_CHECKING, Any, Generic, Literal, Self, TypeVar, overload
+from urllib.parse import unquote
 
 from .route import AnyRoute, Route
 from .schema import ValidationError, dumps, loads, parse_query
@@ -35,18 +37,60 @@ PROBLEM_JSON = "application/problem+json"
 HeaderValue = str | list[str]
 
 
+class Headers(dict[str, HeaderValue]):
+    """The headers of a response. The case of a name does not matter: they are kept in lower case."""
+
+    __slots__ = ()
+
+    def __init__(self, headers: Mapping[str, HeaderValue] | None = None) -> None:
+        super().__init__()
+        if headers:  # lists are copied too: ``headers`` may be a constant, and middleware changes these
+            for k, v in headers.items():
+                super().__setitem__(k.lower(), list(v) if isinstance(v, list) else v)
+
+    def __getitem__(self, name: str) -> HeaderValue:
+        return super().__getitem__(name.lower())
+
+    def __setitem__(self, name: str, value: HeaderValue) -> None:
+        super().__setitem__(name.lower(), value)
+
+    def __delitem__(self, name: str) -> None:
+        super().__delitem__(name.lower())
+
+    def __contains__(self, name: object) -> bool:
+        return isinstance(name, str) and super().__contains__(name.lower())
+
+    def get(self, name: str, default: Any = None) -> Any:
+        return super().get(name.lower(), default)
+
+    def pop(self, name: str, *default: Any) -> Any:
+        return super().pop(name.lower(), *default)
+
+    def setdefault(self, name: str, default: Any = "") -> Any:
+        return super().setdefault(name.lower(), default)
+
+    def update(self, *args: Any, **kwargs: Any) -> None:
+        super().update({k.lower(): v for k, v in dict(*args, **kwargs).items()})
+
+    def __ior__(self, other: Any) -> Self:  # type: ignore[override]
+        self.update(other)
+        return self
+
+    def copy(self) -> Headers:
+        return Headers(self)
+
+
 class Response:
     """What a handler returns: body bytes, status and headers (``c.json(...)`` builds one)."""
 
-    __slots__ = ("body", "headers", "status")
+    # ``_from_context``: the headers it has from the context (``c.header``), as they were then.
+    __slots__ = ("_from_context", "body", "headers", "status")
 
     def __init__(self, body: bytes = b"", status: int = 200, headers: Mapping[str, HeaderValue] | None = None) -> None:
         self.body = body
         self.status = status
-        # A copy, lists included: ``headers`` may be a constant, and middleware changes these.
-        self.headers: dict[str, HeaderValue] = (
-            {} if headers is None else {k: list(v) if isinstance(v, list) else v for k, v in headers.items()}
-        )
+        self.headers: dict[str, HeaderValue] = Headers(headers)
+        self._from_context: dict[str, HeaderValue] | None = None
 
     def json(self) -> Any:
         return json.loads(self.body) if self.body else None
@@ -66,13 +110,22 @@ class TypedResponse(Response):
     __slots__ = ()
 
 
+def is_json(media_type: str) -> bool:
+    """Whether a content type is JSON: ``application/json`` or ``...+json``, in any case and with or
+    without parameters."""
+    media_type = media_type.partition(";")[0].strip().lower()
+    return media_type == JSON_TYPE or media_type.endswith("+json")
+
+
 def own_copy(res: Response) -> Response:
     """``res`` with headers of its own: what ``await next()`` gives a middleware to change. ``res`` itself
     may be a constant of the app or come from a cache, and answer other requests too."""
     if type(res) is TypedResponse or type(res) is Response:
-        return type(res)(res.body, res.status, res.headers)
+        out = type(res)(res.body, res.status, res.headers)
+        out._from_context = res._from_context
+        return out
     out = copy.copy(res)  # a subclass, which may have more attributes
-    out.headers = Response(headers=res.headers).headers
+    out.headers = Headers(res.headers)
     return out
 
 
@@ -96,6 +149,39 @@ class ResponseValidationError(Exception):
 
 class MalformedJSONError(ValueError):
     """``await c.req.json()`` on a body that is not JSON; the app answers 400 Bad Request."""
+
+
+class ClientDisconnectedError(Exception):
+    """The client closed the connection before its whole body had arrived. Raised by what reads the body,
+    so that the handler does not take a part for all of it; the app stops there and answers nobody."""
+
+
+# The names of cookies seen in the wild, and ASCII 32-126 but `"`, `;` and `\` for their values (space
+# and comma allowed).
+_COOKIE_NAME = re.compile(r"^[!#-:<>-\[\]-~]+$")
+_COOKIE_VALUE = re.compile(r"^[ !#-:<-\[\]-~]*$")
+
+
+def parse_cookies(cookie: str, name: str | None = None) -> dict[str, str]:
+    """The cookies of a ``Cookie`` header value (``name``: that one only); the first of a name wins."""
+    if name is not None and name not in cookie:
+        return {}
+    parsed: dict[str, str] = {}
+    for pair in cookie.split(";"):
+        key, sep, value = pair.partition("=")
+        if not sep:
+            continue
+        key = key.strip(" \t")
+        if (name is not None and key != name) or not _COOKIE_NAME.match(key) or key in parsed:
+            continue
+        value = value.strip(" \t")
+        if len(value) >= 2 and value.startswith('"') and value.endswith('"'):
+            value = value[1:-1]
+        if _COOKIE_VALUE.match(value):
+            parsed[key] = unquote(value)
+            if name is not None:
+                break
+    return parsed
 
 
 class Request(Generic[TR]):
@@ -153,7 +239,8 @@ class Request(Generic[TR]):
     def valid(self, target: str) -> Any:
         """The request part the route declares (``"param"``, ``"query"``, ``"json"``,
         ``"header"``, ``"cookie"``), checked against its type: a dataclass instance, a dict for a
-        ``TypedDict``, ... Only types are checked, never ``Annotated`` keywords."""
+        ``TypedDict``, ... Only types are checked, never ``Annotated`` keywords. ``"json"`` is ``None``
+        when the body is optional (no ``"required": True``) and was not sent."""
         try:
             return self._valid[target]
         except KeyError:
@@ -202,13 +289,20 @@ class Request(Generic[TR]):
     def header(self, name: str) -> str | None: ...
 
     def header(self, name: str | None = None) -> Any:
-        """Request headers; names are lowercase."""
+        """Request headers; names are lowercase. One that was sent several times has all the values,
+        joined with ``, `` (cookies with ``; ``)."""
         if self._headers is None:
             raw: Any = self._raw_headers
             if type(raw) is list:
-                self._headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in raw}
+                pairs = [(k.decode("latin-1").lower(), v.decode("latin-1")) for k, v in raw]
             else:  # RSGI (Granian): already text
-                self._headers = {k.lower(): v for k, v in raw.items()}
+                pairs = [(k.lower(), v) for k, v in raw.items()]
+            headers = dict(pairs)
+            if len(headers) < len(pairs):  # RFC 9110 5.3, and RFC 9113 8.2.3 for cookies
+                headers = {}
+                for k, v in pairs:
+                    headers[k] = f"{headers[k]}{'; ' if k == 'cookie' else ', '}{v}" if k in headers else v
+            self._headers = headers
         return dict(self._headers) if name is None else self._headers.get(name.lower())
 
     @overload
@@ -217,28 +311,30 @@ class Request(Generic[TR]):
     def cookie(self, name: str) -> str | None: ...
 
     def cookie(self, name: str | None = None) -> Any:
-        jar: dict[str, str] = {}
-        for raw in (self.header("cookie") or "").split(";"):
-            key, sep, value = raw.strip().partition("=")
-            if sep:
-                jar[key] = value
+        """The cookies, decoded, as :func:`takibiapi.cookie.getCookie` gives them."""
+        jar = parse_cookies(self.header("cookie") or "", name)
         return jar if name is None else jar.get(name)
 
     async def body(self) -> bytes:
-        """The raw request body."""
+        """The raw request body. Raises :class:`ClientDisconnectedError` when the rest of it never came."""
         if self._body is None:
             chunks: list[bytes] = []
             more = self._receive is not None
             while more:
                 assert self._receive is not None
                 message = await self._receive()
+                if message["type"] == "http.disconnect":
+                    raise ClientDisconnectedError(
+                        f"{self.method} {self.path}: the client left before the body had arrived"
+                    )
                 chunks.append(message.get("body", b""))
                 more = message.get("more_body", False)
             self._body = b"".join(chunks)
         return self._body
 
     async def text(self) -> str:
-        return (await self.body()).decode()
+        """The body as text; what is not UTF-8 in it is replaced (``\ufffd``), as in the Fetch API."""
+        return (await self.body()).decode(errors="replace")
 
     async def json(self) -> Any:
         """The body parsed as JSON (not checked: use ``c.req.valid("json")`` for the checked one)."""
@@ -312,7 +408,7 @@ class Context(Generic[TR]):
                 if media_type in encoders:
                     encoder = encoders[media_type]
                 else:  # the status is declared with another JSON media type (application/problem+json)
-                    encoder = next((e for name, e in encoders.items() if e is not None and "json" in name), None)
+                    encoder = next((e for name, e in encoders.items() if e is not None and is_json(name)), None)
         try:
             body = dumps(value, self._json_default) if encoder is None else encoder.encode_json(value)
         except ValidationError as exc:
@@ -363,7 +459,8 @@ class Context(Generic[TR]):
         return self._respond(data, status, headers, None)
 
     def header(self, name: str, value: str | None, *, append: bool = False) -> None:
-        """Set a header on the response the handler returns; ``append=True`` adds a value to the
+        """Set a header on the answer to this request, whoever builds it: the handler, a middleware, or
+        the app (404, 422, 500, ...). One that the response sets itself wins. ``append=True`` adds a value to the
         ones already set (a second ``Set-Cookie`` is sent as its own header), ``None`` removes it."""
         name = name.lower()
         if self._headers is None:
@@ -393,11 +490,32 @@ class Context(Generic[TR]):
     def _respond(
         self, payload: bytes, status: int, headers: Mapping[str, str] | None, content_type: str | None
     ) -> TypedResponse:
-        merged: dict[str, HeaderValue] = {} if content_type is None else {"content-type": content_type}
-        if self._headers:
-            merged.update(self._headers)
-        if headers:
-            merged.update({k.lower(): v for k, v in headers.items()})
         res = TypedResponse(payload, status)
-        res.headers = merged  # already its own
+        merged = res.headers
+        if content_type is not None:
+            merged["content-type"] = content_type
+        if self._headers:
+            merged.update(Headers(self._headers))
+            res._from_context = Headers(self._headers)
+        if headers:
+            merged.update(headers)
+        return res
+
+    def _complete(self, res: Response) -> Response:
+        """``res`` with the headers set on this context that it does not have yet. Those it was given
+        before are left as they are now: a middleware may have changed or removed them."""
+        given = getattr(res, "_from_context", None) or {}
+        current = self._headers or {}
+        if given == current:
+            return res
+        res = own_copy(res)  # it may be a constant of the app
+        for name in {**given, **current}:
+            before, now = given.get(name), current.get(name)
+            if before == now or res.headers.get(name) != before:  # nothing new, or the response has its own
+                continue
+            if now is None:
+                del res.headers[name]
+            else:
+                res.headers[name] = list(now) if isinstance(now, list) else now
+        res._from_context = Headers(current)
         return res

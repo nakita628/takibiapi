@@ -631,5 +631,10 @@ def test_parameter_descriptions() -> None:
     assert params["theme"]["required"] is False
 
 
+def test_an_enum_that_may_be_null_lists_null_in_openapi_30() -> None:
+    out = TakibiAPI.schemas.builder(openapi31=False).of(z.enum(("open", "done")).nullable())
+    assert (out["enum"], out["nullable"]) == (["open", "done", None], True)
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, *sys.argv[1:]]))

@@ -126,6 +126,18 @@ class _Encoder:
         return dumps(result.data, default=_wire)
 
 
+def _null_in_enums(schema: Any) -> Any:
+    """An ``enum`` lists every valid value, whatever ``nullable`` says: ``null`` too."""
+    if isinstance(schema, list):
+        return [_null_in_enums(s) for s in schema]
+    if not isinstance(schema, dict):
+        return schema
+    out = {k: _null_in_enums(v) for k, v in schema.items()}
+    if out.get("nullable") is True and isinstance(out.get("enum"), list) and None not in out["enum"]:
+        out["enum"] = [*out["enum"], None]
+    return out
+
+
 class _DocBuilder:
     """Schemas as zopy's ``toJSONSchema`` writes them, named ones (``openapi="Todo"``) collected
     into ``components``. Bodies are documented in their wire form (``io: "input"``, a codec's JSON
@@ -144,6 +156,8 @@ class _DocBuilder:
         }
         out = z.toJSONSchema(tp, params)
         out.pop("$schema", None)
+        if not self.openapi31:
+            out = _null_in_enums(out)
         for key in ("$defs", "definitions"):
             for name, schema in out.pop(key, {}).items():
                 known = self.components.setdefault(name, schema)

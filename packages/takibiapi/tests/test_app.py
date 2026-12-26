@@ -251,7 +251,7 @@ def test_not_found_method_not_allowed_and_errors() -> None:
     missing = run(app, "/nope")
     assert (missing.status, missing.json()["title"]) == (404, "Not Found")
     wrong = run(app, "/todos/1", method="PATCH")
-    assert (wrong.status, wrong.headers["allow"]) == (405, "DELETE, GET")
+    assert (wrong.status, wrong.headers["allow"]) == (405, "DELETE, GET, HEAD")
     assert run(app, "/fail").status == 500
     app.onError(lambda c: c.text(f"failed: {c.error}", 503))
     assert (run(app, "/fail").status, run(app, "/fail").text()) == (503, "failed: boom")
@@ -608,7 +608,7 @@ def test_a_prefix_covers_every_path_the_router_finds_under_it(prefix: str, paths
 
 def test_a_prefix_covers_whole_segments_only() -> None:
     app = with_routes(TakibiAPI())
-    for prefix in ("/todo", "/todos/2", "/todos/{todoId}/items", "/todos/1.", "/x/todos", "/{todos"):
+    for prefix in ("/todo", "/todos/2", "/todos/{todoId}/items", "/todos/1.", "/x/todos"):
         app.use(locked, prefix=prefix)
     assert [run(app, path).status for path in ("/todos", "/todos/1", "/todos/12")] == [200, 200, 404]
 

@@ -159,9 +159,7 @@ def test_asgi_and_rsgi_send_the_same(dist: Path, method: str) -> None:
     rsgi.method = method
     protocol = Protocol()
     asyncio.run(app.__rsgi__(rsgi, protocol))
-    # The server gives a body's length itself, but cannot know the one of the body HEAD leaves out.
-    length = [] if method == "GET" else [("content-length", "19")]
-    assert protocol.sent == (200, [("content-type", JS), *length], body)
+    assert protocol.sent == (200, [("content-type", JS), ("content-length", "19")], body)
 
 
 def test_a_loop_other_than_asyncio(dist: Path) -> None:

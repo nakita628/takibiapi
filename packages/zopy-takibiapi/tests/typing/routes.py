@@ -28,7 +28,10 @@ class putTodoRoute(
         {
             "method": "put",
             "path": "/todos/{todoId}",
-            "request": {"params": TodoParams, "body": {"content": {"application/json": {"schema": NewTodo}}}},
+            "request": {
+                "params": TodoParams,
+                "body": {"required": True, "content": {"application/json": {"schema": NewTodo}}},
+            },
             "responses": {
                 200: {"description": "ok", "content": {"application/json": {"schema": Todo}}},
                 404: {"description": "missing", "content": {"application/json": {"schema": Problem}}},

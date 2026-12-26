@@ -26,6 +26,7 @@ class Prefix:
     __slots__ = ("covers", "text")
 
     def __init__(self, prefix: str) -> None:
+        check_path(prefix, "prefix")
         segments = _split(prefix)
         self.text = "".join(f"/{s}" for s in segments)  # "" covers every path
         pattern = "/+".join("[^/]+" if _is_param(s) else re.escape(s) for s in segments)
@@ -95,6 +96,29 @@ class Router:
         for method in _methods(self.root, _split(path), 0):
             found.add(method)
         return sorted(found)
+
+
+_PARAM = re.compile(r"\{[^{}:*?]+\}")
+
+
+def check_path(path: str, kind: str) -> None:
+    """Raises ``ValueError`` for what other routers know (``*``, ``:id``, ``{id:[0-9]+}``, ``{name}.json``)
+    and this one would take for text that no request has."""
+    for seg in _split(path):
+        if _PARAM.fullmatch(seg):
+            continue
+        if "*" in seg:
+            rest = "/" + "/".join(s for s in _split(path) if "*" not in s)
+            known = (
+                f"a prefix covers every path under it: {rest!r}"
+                if kind == "prefix"
+                else ("a route has no wildcards: use middleware, app.use(..., prefix=...)")
+            )
+            raise ValueError(f"{kind} {path!r}: {known}")
+        if seg.startswith(":") or "{" in seg or "}" in seg:
+            name = re.search(r"\w+", seg)
+            example = f"{{{name[0] if name else 'name'}}}"
+            raise ValueError(f"{kind} {path!r}: a parameter is a whole segment, {example!r}, not {seg!r}")
 
 
 def _is_param(seg: str) -> bool:

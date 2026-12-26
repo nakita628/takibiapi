@@ -20,13 +20,22 @@ from takibiapi.app import (
     TakibiAPI,
     ValidationResult,
 )
-from takibiapi.context import Context, Request, Response, ResponseValidationError, TypedResponse, problem
+from takibiapi.context import (
+    ClientDisconnectedError,
+    Context,
+    Request,
+    Response,
+    ResponseValidationError,
+    TypedResponse,
+    problem,
+)
 from takibiapi.openapi import OpenAPIConfig
 from takibiapi.problems import ValidationProblem
 from takibiapi.route import RequestConfig, ResponseConfig, Route, RouteConfig, StatusCode, createRoute
 from takibiapi.schema import ValidationError
 
 __all__ = [
+    "ClientDisconnectedError",
     "Context",
     "Fallback",
     "FallbackHandler",

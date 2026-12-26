@@ -27,9 +27,10 @@ import re
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
 from typing import Any, Literal, TypedDict, overload
-from urllib.parse import quote, unquote
+from urllib.parse import quote
 
 from .context import Context
+from .context import parse_cookies as parse
 
 Cookie = dict[str, str]
 SignedCookie = dict[str, "str | Literal[False]"]
@@ -52,39 +53,14 @@ class CookieOptions(TypedDict, total=False):
     prefix: CookiePrefix
 
 
-# A name a cookie is produced with (RFC 6265 token); parsing takes the names seen in the wild.
+# A name a cookie is produced with (RFC 6265 token); `parse` takes the names seen in the wild.
 _VALID_NAME = re.compile(r"^[\w!#$%&'*.^`|~+-]+$", re.ASCII)
-_RELAXED_NAME = re.compile(r"^[!#-:<>-\[\]-~]+$")
-# ASCII 32-126 but `"`, `;` and `\` (space and comma allowed, as in the wild).
-_VALID_VALUE = re.compile(r"^[ !#-:<-\[\]-~]*$")
 _MAX_AGE = 34560000  # 400 days, the most a cookie should live
 
 
 def _encode(value: str) -> str:
     """JavaScript's ``encodeURIComponent``."""
     return quote(value, safe="!*'()")
-
-
-def parse(cookie: str, name: str | None = None) -> Cookie:
-    """The cookies of a ``Cookie`` header value (``name``: that one only); the first of a name wins."""
-    if name is not None and name not in cookie:
-        return {}
-    parsed: Cookie = {}
-    for pair in cookie.split(";"):
-        key, sep, value = pair.partition("=")
-        if not sep:
-            continue
-        key = key.strip(" \t")
-        if (name is not None and key != name) or not _RELAXED_NAME.match(key) or key in parsed:
-            continue
-        value = value.strip(" \t")
-        if len(value) >= 2 and value.startswith('"') and value.endswith('"'):
-            value = value[1:-1]
-        if _VALID_VALUE.match(value):
-            parsed[key] = unquote(value)
-            if name is not None:
-                break
-    return parsed
 
 
 def _key(secret: Secret) -> bytes:
@@ -103,7 +79,7 @@ def parseSigned(cookie: str, secret: Secret, name: str | None = None) -> SignedC
         signed, sep, signature = value.rpartition(".")
         if not sep or len(signature) != 44 or not signature.endswith("="):
             continue
-        parsed[key] = signed if hmac.compare_digest(_sign(signed, secret), signature) else False
+        parsed[key] = signed if hmac.compare_digest(_sign(signed, secret).encode(), signature.encode()) else False
     return parsed
 
 
